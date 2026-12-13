@@ -111,7 +111,7 @@ export type ProfileStartupOpenRole = {
 };
 
 export type ProfileStartupHiringPreferences = {
-  commitment: 'full_time' | 'part_time' | null;
+  commitment: 'full_time' | 'part_time' | 'flexible' | null;
   equity: 'equity_only' | 'equity_and_salary' | null;
   paid: boolean | null;
   salaryRange?: string | null;
@@ -188,6 +188,23 @@ export type MyProfileData = {
   hasProfilePhoto?: boolean;
   createdAt: string;
   updatedAt: string;
+};
+
+export type UserProfileData = ProfileTalentData & {
+  id: string;
+  startup?: {
+    name: string;
+    tagline: string;
+    stage?: { value: string; label: string } | null;
+    industries?: ProfileNamedItem[];
+    links?: { label: string; url: string }[];
+  } | null;
+};
+
+export type UserProfileResponse = {
+  success: boolean;
+  message: string;
+  data: UserProfileData;
 };
 
 export type MyProfileResponse = {

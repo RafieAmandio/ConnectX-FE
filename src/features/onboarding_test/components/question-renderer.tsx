@@ -3033,7 +3033,7 @@ function DateSelectQuestion({
 
   const parts = draftParts;
   // A birth date list starting at the current year lets a newborn through; start at the minimum age.
-  const isBirthDate = question.id === 'q_date_of_birth';
+  const isBirthDate = question.id === 'q_dob' || question.id === 'q_date_of_birth';
   const latestYear = new Date().getFullYear() - (isBirthDate ? MIN_BIRTH_AGE_YEARS : 0);
 
   const yearOptions = React.useMemo(

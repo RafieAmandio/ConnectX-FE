@@ -1,4 +1,4 @@
-export { ProfileScreen } from './components/profile-screen';
+export { ProfileScreen, UserProfileScreen } from './components/profile-screen';
 export { EditProfileScreen } from './components/edit-profile-modal';
 export { EditStartupScreen } from './components/edit-startup-screen';
 export { EditAnswersScreen } from './components/edit-answers-screen';

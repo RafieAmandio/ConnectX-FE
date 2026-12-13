@@ -7,6 +7,7 @@ import {
   activateMyAccount,
   fetchMyProfile,
   fetchProfileOptions,
+  fetchUserProfile,
   pauseMyAccount,
   PROFILE_API,
   requestMyAccountDeletion,
@@ -74,6 +75,14 @@ export function useMyProfile(options: { refetchInterval?: number | false } = {})
   });
 }
 
+export function useUserProfile(userId: string | undefined) {
+  return useQuery({
+    enabled: Boolean(userId),
+    queryFn: () => fetchUserProfile(userId!),
+    queryKey: ['profile', 'user', userId],
+  });
+}
+
 export function useProfileOptions(enabled = true) {
   return useQuery({
     ...createApiQueryOptions<ProfileOptionsResponse>(profileQueryKeys.options, PROFILE_API.OPTIONS),
@@ -124,7 +133,11 @@ export function useUpdateStartupProfile() {
   return useMutation({
     mutationFn: updateStartupProfile,
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: profileQueryKeys.me });
+      // Team Overview shows the startup's name, logo and roles, so it must refetch too.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: profileQueryKeys.me }),
+        queryClient.invalidateQueries({ queryKey: ['team'] }),
+      ]);
     },
   });
 }
