@@ -10,7 +10,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import 'react-native-reanimated';
 
 import { AuthProvider } from '@features/auth';
-import { PushNotificationTapHandler } from '@features/notifications';
+import { PushNotificationTapHandler, PushTokenSync } from '@features/notifications';
 import { LinkedInRecoveryModal } from '@features/profile/components/linkedin-recovery-modal';
 import { RevenueCatProvider } from '@features/revenuecat';
 import { useColorScheme } from '@shared/hooks/use-color-scheme';
@@ -33,6 +33,7 @@ export default function RootLayout() {
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <PushNotificationTapHandler />
+          <PushTokenSync />
           <LocalizationProvider>
             <RevenueCatProvider>
               <ThemeProvider value={NavigationThemes[colorScheme]}>
