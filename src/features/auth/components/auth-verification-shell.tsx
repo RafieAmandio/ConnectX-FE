@@ -2,18 +2,18 @@ import { AntDesign } from '@expo/vector-icons';
 import React from 'react';
 import {
   Keyboard,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppText } from '@shared/components';
 import { cn } from '@shared/utils/cn';
 
 const CANVAS_BG = '#212121';
-const ACCENT = '#FF9A3E';
+const ACCENT = '#FF9836';
 const FIELD_BORDER = '#383838';
 const TEXT_MUTED = '#98A2B3';
 const TEXT_SOFT = '#667085';
@@ -127,13 +127,17 @@ export function AuthVerificationShell({
   statusTone = 'signal',
   title,
 }: AuthVerificationShellProps) {
+  const insets = useSafeAreaInsets();
+
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       className="flex-1"
       style={{ backgroundColor: CANVAS_BG }}>
       <Pressable className="flex-1" onPress={Keyboard.dismiss} accessible={false}>
-        <View className="flex-1 px-5 pb-8 pt-16">
+        <View
+          className="flex-1 px-5 pt-16"
+          style={{ paddingBottom: Math.max(insets.bottom + 24, 32) }}>
           <View className="h-12 flex-row items-center justify-end">
             <Pressable className="py-2" hitSlop={8} onPress={onExitPress}>
               <AppText className="text-[15px] font-medium" style={{ color: TEXT_MUTED }}>
@@ -147,7 +151,7 @@ export function AuthVerificationShell({
               <AppText
                 variant="hero"
                 className="text-[32px] leading-[38px]"
-                style={{ color: ACCENT }}>
+                style={{ color: 'white' }}>
                 {title}
               </AppText>
               <AppText className="text-base leading-6" style={{ color: TEXT_MUTED }}>

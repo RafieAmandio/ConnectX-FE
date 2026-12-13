@@ -1,11 +1,14 @@
 import React from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 
 import { supabaseChatRepository } from '@features/chat/data/supabase/SupabaseChatRepository';
+import { setAppliedDiscoveryMode } from '@features/home/services/applied-discovery-mode-store';
+import { clearOnboardingDiscoveryPreference } from '@features/home/services/onboarding-discovery-preference';
 import { configureApiClient } from '@shared/services/api';
+import { requireLinkedInRecovery } from '@shared/services/linkedin-recovery-store';
 import {
   clearSupabaseSession,
-  debugLogSupabaseUsersProbe,
   getStoredSupabaseIdentity,
   getSupabaseSession,
   signOutSupabase,
@@ -24,7 +27,10 @@ import {
   getPersistedAuthState,
   getStoredToken,
   loginWithApi,
+  loginWithAppleApi,
   loginWithGoogleApi,
+  refreshStoredApiAccessToken,
+  refreshAuthSession,
   registerWithApi,
   replaceStoredSession,
   resendEmailOtp as resendEmailOtpRequest,
@@ -37,12 +43,14 @@ import {
   verifyLoginOtp as verifyLoginOtpRequest,
   verifyWhatsappOtp as verifyWhatsappOtpRequest,
 } from '../services/auth-service';
+import { signInWithAppleToken } from '../services/apple-auth-service';
 import { signInWithGoogleToken, signOutGoogle } from '../services/google-auth-service';
 import { signInWithLinkedInToken } from '../services/linkedin-auth-service';
 import type {
   AuthPhase,
   AuthSession,
   LoginOtpVerifyPayload,
+  OAuthAuthMethod,
   RegisterPayload,
   VerifyEmailPayload,
   VerifyWhatsappPayload,
@@ -52,20 +60,24 @@ import type {
 type AuthContextValue = {
   authPhase: AuthPhase;
   completeOnboarding: () => Promise<void>;
+  dismissWelcomeLaunchSplash: () => void;
   enterPendingOnboarding: () => Promise<void>;
   isChatEnabled: boolean;
   isHydrated: boolean;
   isAuthBypassEnabled: boolean;
   session: AuthSession | null;
+  shouldShowWelcomeLaunchSplash: boolean;
   enterWithDevBypass: () => Promise<void>;
   login: (payload: LoginPayload) => ReturnType<typeof loginWithApi>;
   register: (payload: RegisterPayload) => ReturnType<typeof registerWithApi>;
+  refreshSession: () => Promise<AuthSession | null>;
   resendLoginOtp: () => ReturnType<typeof resendLoginOtpRequest>;
   resendEmailOtp: () => ReturnType<typeof resendEmailOtpRequest>;
   resendWhatsappOtp: () => ReturnType<typeof resendWhatsappOtpRequest>;
   sendLoginOtp: () => ReturnType<typeof sendLoginOtpRequest>;
   sendEmailOtp: () => ReturnType<typeof sendEmailOtpRequest>;
   sendWhatsappOtp: (payload: WhatsappOtpPayload) => ReturnType<typeof sendWhatsappOtpRequest>;
+  signInWithApple: (payload?: { fcmToken?: string | null }) => ReturnType<typeof loginWithAppleApi>;
   signInWithGoogle: (payload?: { fcmToken?: string | null }) => ReturnType<typeof loginWithGoogleApi>;
   signInWithLinkedIn: (payload?: { fcmToken?: string | null }) => ReturnType<typeof bootstrapLinkedInAuthSession>;
   bootstrapLinkedInCallback: (payload: Parameters<typeof bootstrapLinkedInAuthSession>[0]) => ReturnType<typeof bootstrapLinkedInAuthSession>;
@@ -101,12 +113,47 @@ function canRestoreWithoutToken(authPhase: AuthPhase) {
 }
 
 function isExternalOAuthMethod(method?: AuthSession['method'] | null) {
-  return method === 'google' || method === 'linkedin';
+  return method === 'apple' || method === 'google' || method === 'linkedin';
+}
+
+function resolveSupabaseOAuthMethod(
+  provider: unknown,
+  currentMethod?: AuthSession['method'] | null
+): OAuthAuthMethod {
+  if (isExternalOAuthMethod(currentMethod)) {
+    return currentMethod;
+  }
+
+  if (provider === 'apple' || provider === 'google' || provider === 'linkedin') {
+    return provider;
+  }
+
+  return 'google';
+}
+
+function resetDiscoveryContextForAuthBoundary(clearQueryCache?: () => void) {
+  setAppliedDiscoveryMode(null);
+  clearOnboardingDiscoveryPreference();
+  clearQueryCache?.();
+}
+
+async function invalidateCapabilityScopedQueries(queryClient: QueryClient) {
+  queryClient.removeQueries({ queryKey: ['discovery'] });
+
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['profile', 'me'] }),
+    queryClient.invalidateQueries({ queryKey: ['team'] }),
+    queryClient.invalidateQueries({ queryKey: ['matches'] }),
+    queryClient.invalidateQueries({ queryKey: ['chat-demo'] }),
+  ]);
 }
 
 export function AuthProvider({ children }: React.PropsWithChildren) {
   const [isHydrated, setIsHydrated] = React.useState(false);
+  const queryClient = useQueryClient();
   const [isChatEnabled, setIsChatEnabled] = React.useState(false);
+  const [shouldShowWelcomeLaunchSplash, setShouldShowWelcomeLaunchSplash] =
+    React.useState(false);
   const [authPhase, setAuthPhase] = React.useState<AuthPhase>('signed_out');
   const [session, setSession] = React.useState<AuthSession | null>(null);
   const authBypassEnabled = React.useMemo(() => isAuthBypassEnabled(), []);
@@ -135,9 +182,6 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
     usersProbeKeyRef.current = probeKey;
 
-    void debugLogSupabaseUsersProbe().catch((error) => {
-      console.log('[supabase:probe:users:unexpected-error]', error);
-    });
   }, [session]);
 
   React.useEffect(() => {
@@ -189,6 +233,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const signOut = React.useCallback(async () => {
     const shouldSignOutGoogle = session?.method === 'google';
 
+    resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
     await clearPersistedAuth();
 
     const cleanupResults = await Promise.allSettled([
@@ -207,9 +252,36 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     }
 
     setIsChatEnabled(false);
+    setShouldShowWelcomeLaunchSplash(false);
     setAuthPhase('signed_out');
     setSession(null);
-  }, [session?.method]);
+  }, [queryClient, session?.method]);
+
+  const dismissWelcomeLaunchSplash = React.useCallback(() => {
+    setShouldShowWelcomeLaunchSplash(false);
+  }, []);
+
+  const refreshBackendAuthSession = React.useCallback(async (nextSession: AuthSession) => {
+    if (nextSession.authPhase !== 'authenticated' || nextSession.isDevelopmentBypass) {
+      return nextSession;
+    }
+
+    try {
+      return (await refreshAuthSession(nextSession)).session;
+    } catch (error) {
+      if (isExpoDevModeEnabled()) {
+        console.warn('[auth] failed to refresh backend auth session', error);
+      }
+
+      return {
+        ...nextSession,
+        authSessionSyncedAt: new Date().toISOString(),
+        authSessionSource: nextSession.authSessionSource ?? null,
+        defaultDiscoveryMode: nextSession.defaultDiscoveryMode ?? null,
+        premium: nextSession.premium ?? { boost: 0, spotlight: 0, isPremium: false },
+      };
+    }
+  }, []);
 
   const enterPendingOnboarding = React.useCallback(async () => {
     if (!session) {
@@ -230,10 +302,13 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         : null,
     };
 
-    await replaceStoredSession(nextSession);
-    setSession(nextSession);
-    setAuthPhase(nextSession.authPhase);
-  }, [session]);
+    const resolvedSession = await refreshBackendAuthSession(nextSession);
+
+    await replaceStoredSession(resolvedSession);
+    await invalidateCapabilityScopedQueries(queryClient);
+    setSession(resolvedSession);
+    setAuthPhase(resolvedSession.authPhase);
+  }, [queryClient, refreshBackendAuthSession, session]);
 
   const completeOnboarding = React.useCallback(async () => {
     if (!session) {
@@ -255,10 +330,29 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         : null,
     };
 
-    await replaceStoredSession(nextSession);
-    setSession(nextSession);
-    setAuthPhase(nextSession.authPhase);
-  }, [session]);
+    const resolvedSession = await refreshBackendAuthSession(nextSession);
+
+    await replaceStoredSession(resolvedSession);
+    await invalidateCapabilityScopedQueries(queryClient);
+    setSession(resolvedSession);
+    setAuthPhase(resolvedSession.authPhase);
+  }, [queryClient, refreshBackendAuthSession, session]);
+
+  const refreshSession = React.useCallback(async () => {
+    const currentSession = sessionRef.current;
+
+    if (!currentSession) {
+      return null;
+    }
+
+    const resolvedSession = await refreshBackendAuthSession(currentSession);
+
+    await replaceStoredSession(resolvedSession);
+    setSession(resolvedSession);
+    setAuthPhase(resolvedSession.authPhase);
+
+    return resolvedSession;
+  }, [refreshBackendAuthSession]);
 
   React.useEffect(() => {
     let isActive = true;
@@ -277,20 +371,22 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
           const persistedSession = persistedState.session;
           const persistedOAuthSession =
             persistedSession &&
-            isExternalOAuthMethod(persistedSession.method) &&
+              isExternalOAuthMethod(persistedSession.method) &&
               normalizedEmail &&
               persistedSession.email === normalizedEmail
               ? persistedSession
               : null;
-          const oauthMethod = persistedSession && isExternalOAuthMethod(persistedSession.method)
-            ? persistedSession.method
-            : 'google';
+          const oauthMethod = resolveSupabaseOAuthMethod(
+            supabaseSession.user.app_metadata?.provider,
+            persistedSession?.method
+          );
           const nextSession =
             persistedOAuthSession ??
             createOAuthAuthSessionFromSupabaseSession(supabaseSession, oauthMethod);
+          const resolvedSession = await refreshBackendAuthSession(nextSession);
 
           await Promise.all([
-            replaceStoredSession(nextSession),
+            replaceStoredSession(resolvedSession),
             syncSupabaseRealtimeAuth(supabaseSession),
           ]);
 
@@ -299,8 +395,9 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
           }
 
           setIsChatEnabled(true);
-          setSession(nextSession);
-          setAuthPhase(nextSession.authPhase);
+          setShouldShowWelcomeLaunchSplash(false);
+          setSession(resolvedSession);
+          setAuthPhase(resolvedSession.authPhase);
           setIsHydrated(true);
           return;
         }
@@ -312,11 +409,18 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
         if ((token && storedSession) || (storedSession && canRestoreWithoutToken(storedSession.authPhase))) {
           setIsChatEnabled(false);
-          setSession(storedSession);
-          setAuthPhase(storedSession.authPhase);
+          setShouldShowWelcomeLaunchSplash(false);
+          const resolvedSession =
+            token && storedSession.authPhase === 'authenticated'
+              ? await refreshBackendAuthSession(storedSession)
+              : storedSession;
+
+          setSession(resolvedSession);
+          setAuthPhase(resolvedSession.authPhase);
         } else {
           await clearPersistedAuth();
           setIsChatEnabled(false);
+          setShouldShowWelcomeLaunchSplash(true);
           setSession(null);
           setAuthPhase('signed_out');
         }
@@ -343,6 +447,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         }
 
         setIsChatEnabled(false);
+        setShouldShowWelcomeLaunchSplash(true);
         setSession(null);
         setAuthPhase('signed_out');
         setIsHydrated(true);
@@ -354,14 +459,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     return () => {
       isActive = false;
     };
-  }, []);
+  }, [refreshBackendAuthSession]);
 
   React.useEffect(() => {
     configureApiClient({
       getAccessToken: getStoredToken,
+      onLinkedInRecoveryRequired: requireLinkedInRecovery,
       onUnauthorized: async () => {
         await signOut();
       },
+      refreshAccessToken: refreshStoredApiAccessToken,
     });
   }, [signOut]);
 
@@ -391,9 +498,15 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
         await supabaseChatRepository.clearRealtimeSubscriptions();
         setIsChatEnabled(false);
 
-        if (isExternalOAuthMethod(sessionRef.current?.method)) {
+        const currentSession = sessionRef.current;
+
+        if (
+          currentSession?.authPhase === 'authenticated' &&
+          isExternalOAuthMethod(currentSession.method)
+        ) {
           await clearPersistedAuth();
           setSession(null);
+          setShouldShowWelcomeLaunchSplash(false);
           setAuthPhase('signed_out');
         }
 
@@ -406,24 +519,27 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       ) {
         const normalizedEmail = nextSupabaseSession.user.email?.trim().toLowerCase() ?? null;
         const currentSession = sessionRef.current;
-        const oauthMethod = currentSession && isExternalOAuthMethod(currentSession.method)
-          ? currentSession.method
-          : 'google';
+        const oauthMethod = resolveSupabaseOAuthMethod(
+          nextSupabaseSession.user.app_metadata?.provider,
+          currentSession?.method
+        );
         const nextSession =
           currentSession &&
-          isExternalOAuthMethod(currentSession.method) &&
+            isExternalOAuthMethod(currentSession.method) &&
             normalizedEmail &&
             currentSession.email === normalizedEmail
             ? currentSession
             : createOAuthAuthSessionFromSupabaseSession(nextSupabaseSession, oauthMethod);
+        const resolvedSession = await refreshBackendAuthSession(nextSession);
 
         await Promise.all([
-          replaceStoredSession(nextSession),
+          replaceStoredSession(resolvedSession),
           syncSupabaseRealtimeAuth(nextSupabaseSession),
         ]);
         setIsChatEnabled(true);
-        setSession(nextSession);
-        setAuthPhase(nextSession.authPhase);
+        setShouldShowWelcomeLaunchSplash(false);
+        setSession(resolvedSession);
+        setAuthPhase(resolvedSession.authPhase);
         reconnectChatRealtime();
       }
     });
@@ -431,43 +547,63 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     return () => {
       subscription.unsubscribe();
     };
-  }, [reconnectChatRealtime]);
+  }, [reconnectChatRealtime, refreshBackendAuthSession]);
 
   const login = React.useCallback(
     async (payload: LoginPayload) => {
       const result = await loginWithApi(payload);
+      resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
       setSession(result.session);
       setAuthPhase(result.session.authPhase);
       return result;
     },
-    []
+    [queryClient]
   );
 
   const signInWithGoogle = React.useCallback(async (payload?: { fcmToken?: string | null }) => {
     const googleResult = await signInWithGoogleToken();
+    console.log('[auth:google] provider result before API login', googleResult);
+
     const result = await loginWithGoogleApi({
-      accessToken: googleResult.accessToken,
+      accessToken: googleResult.firebaseIdToken,
       displayName: googleResult.displayName,
       email: googleResult.email,
       fcmToken: payload?.fcmToken ?? '',
       idToken: googleResult.idToken,
     });
+    console.log('[auth:google] API login result', result);
 
+    resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
     setSession(result.session);
     setAuthPhase(result.session.authPhase);
 
     return result;
-  }, []);
+  }, [queryClient]);
+
+  const signInWithApple = React.useCallback(async (payload?: { fcmToken?: string | null }) => {
+    const appleResult = await signInWithAppleToken();
+    const result = await loginWithAppleApi({
+      ...appleResult,
+      fcmToken: payload?.fcmToken ?? '',
+    });
+
+    resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
+    setSession(result.session);
+    setAuthPhase(result.session.authPhase);
+
+    return result;
+  }, [queryClient]);
 
   const bootstrapLinkedInCallback = React.useCallback(
     async (payload: Parameters<typeof bootstrapLinkedInAuthSession>[0]) => {
       const result = await bootstrapLinkedInAuthSession(payload);
+      resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
       setSession(result.session);
       setAuthPhase(result.session.authPhase);
 
       return result;
     },
-    []
+    [queryClient]
   );
 
   const signInWithLinkedIn = React.useCallback(async (payload?: { fcmToken?: string | null }) => {
@@ -479,11 +615,12 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const register = React.useCallback(
     async (payload: RegisterPayload) => {
       const result = await registerWithApi(payload);
+      resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
       setSession(result.session);
       setAuthPhase(result.session.authPhase);
       return result;
     },
-    []
+    [queryClient]
   );
 
   const sendEmailOtp = React.useCallback(async () => {
@@ -537,10 +674,12 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
   const verifyLoginOtp = React.useCallback(async (payload: LoginOtpVerifyPayload) => {
     const result = await verifyLoginOtpRequest(payload);
+    setAppliedDiscoveryMode(null);
+    queryClient.clear();
     setSession(result.session);
     setAuthPhase(result.session.authPhase);
     return result;
-  }, []);
+  }, [queryClient]);
 
   const verifyWhatsappOtp = React.useCallback(async (payload: VerifyWhatsappPayload) => {
     const result = await verifyWhatsappOtpRequest(payload);
@@ -551,15 +690,17 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
   const enterWithDevBypass = React.useCallback(async () => {
     const nextSession = await enterWithDevBypassSession();
+    resetDiscoveryContextForAuthBoundary(() => queryClient.clear());
     setSession(nextSession);
     setAuthPhase(nextSession.authPhase);
-  }, []);
+  }, [queryClient]);
 
   const value = React.useMemo<AuthContextValue>(
     () => ({
       authPhase,
       bootstrapLinkedInCallback,
       completeOnboarding,
+      dismissWelcomeLaunchSplash,
       enterWithDevBypass,
       enterPendingOnboarding,
       isChatEnabled,
@@ -567,6 +708,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       isAuthBypassEnabled: authBypassEnabled,
       login,
       register,
+      refreshSession,
       resendLoginOtp,
       resendEmailOtp,
       resendWhatsappOtp,
@@ -574,6 +716,8 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       sendEmailOtp,
       sendWhatsappOtp,
       session,
+      shouldShowWelcomeLaunchSplash,
+      signInWithApple,
       signInWithGoogle,
       signInWithLinkedIn,
       signOut,
@@ -586,12 +730,14 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       authBypassEnabled,
       bootstrapLinkedInCallback,
       completeOnboarding,
+      dismissWelcomeLaunchSplash,
       enterWithDevBypass,
       enterPendingOnboarding,
       isChatEnabled,
       isHydrated,
       login,
       register,
+      refreshSession,
       resendLoginOtp,
       resendEmailOtp,
       resendWhatsappOtp,
@@ -599,6 +745,8 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       sendEmailOtp,
       sendWhatsappOtp,
       session,
+      shouldShowWelcomeLaunchSplash,
+      signInWithApple,
       signInWithGoogle,
       signInWithLinkedIn,
       signOut,

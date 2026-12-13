@@ -1,5 +1,11 @@
 import { buildApiUrl } from './config';
 
+const GENERIC_REQUEST_ERROR_MESSAGE = 'Something went wrong. Please try again in a moment.';
+const REQUEST_TIMEOUT_MESSAGE = 'This is taking too long. Check your connection and try again.';
+// Hard ceiling so a stalled request can't hang a mutation forever (which would, e.g.,
+// leave a Save button disabled indefinitely). Aborts surface as a generic ApiError.
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+
 export class ApiError extends Error {
   payload?: unknown;
   status: number;
@@ -14,10 +20,29 @@ export class ApiError extends Error {
 
 type ApiClientAuthConfig = {
   getAccessToken?: () => Promise<string | null>;
+  onLinkedInRecoveryRequired?: (payload: {
+    errorReason?: string | null;
+    message?: string | null;
+  }) => Promise<void> | void;
   onUnauthorized?: () => Promise<void> | void;
+  refreshAccessToken?: () => Promise<string>;
 };
 
 let apiClientAuthConfig: ApiClientAuthConfig = {};
+// The backend localizes messages, card labels and emails from Accept-Language (en | id).
+let apiLocale: string | null = null;
+
+export function setApiLocale(locale: string) {
+  apiLocale = locale;
+}
+let refreshAccessTokenPromise: Promise<string> | null = null;
+
+type ApiFetchOptions = {
+  allowTokenRefresh?: boolean;
+  baseUrl?: string;
+  handleUnauthorized?: boolean;
+  timeoutMs?: number;
+};
 
 export function configureApiClient(config: ApiClientAuthConfig) {
   apiClientAuthConfig = {
@@ -71,18 +96,73 @@ function getErrorMessage(payload: unknown, fallbackMessage: string) {
     const message = payload.message;
 
     if (typeof message === 'string' && message.trim()) {
-      return message;
+      return normalizeApiErrorMessage(message);
     }
   }
 
   return fallbackMessage;
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+function normalizeApiErrorMessage(message: string) {
+  const normalizedMessage = message.trim();
+
+  if (normalizedMessage.toLowerCase() === 'network request failed') {
+    return GENERIC_REQUEST_ERROR_MESSAGE;
+  }
+
+  return normalizedMessage;
+}
+
+function getStringProperty(value: unknown, key: string) {
+  if (!value || typeof value !== 'object' || !(key in value)) {
+    return null;
+  }
+
+  const property = (value as Record<string, unknown>)[key];
+
+  return typeof property === 'string' && property.trim() ? property.trim() : null;
+}
+
+function getLinkedInRecoveryReason(payload: unknown) {
+  if (!payload || typeof payload !== 'object' || !('data' in payload)) {
+    return null;
+  }
+
+  return getStringProperty(payload.data, 'error_reason');
+}
+
+function isLinkedInRecoveryResponse(response: Response, payload: unknown) {
+  return response.status === 403 && getStringProperty(payload, 'next_step') === 'FIX_LINKEDIN';
+}
+
+async function refreshApiAccessToken() {
+  if (!apiClientAuthConfig.refreshAccessToken) {
+    throw new Error('No API token refresh handler is configured.');
+  }
+
+  if (!refreshAccessTokenPromise) {
+    refreshAccessTokenPromise = apiClientAuthConfig.refreshAccessToken().finally(() => {
+      refreshAccessTokenPromise = null;
+    });
+  }
+
+  return refreshAccessTokenPromise;
+}
+
+async function executeApiFetch<T>(
+  path: string,
+  init: RequestInit,
+  options: ApiFetchOptions,
+  hasRetriedAfterRefresh: boolean
+): Promise<T> {
   const token = await apiClientAuthConfig.getAccessToken?.();
   const headers = new Headers(init.headers);
 
   headers.set('Accept', 'application/json');
+
+  if (apiLocale && !headers.has('Accept-Language')) {
+    headers.set('Accept-Language', apiLocale);
+  }
 
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -95,20 +175,59 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     body = JSON.stringify(body);
   }
 
+  const timeoutController = new AbortController();
+  const timeoutId = setTimeout(
+    () => timeoutController.abort(),
+    options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  );
+
   try {
-    console.log('apiFetch', buildApiUrl(path), init);
-    const response = await fetch(buildApiUrl(path), {
+    if (__DEV__) {
+      console.log(
+        'apiFetch',
+        buildApiUrl(path, options.baseUrl),
+        JSON.stringify(init, null, 2)
+      );
+    }
+    const response = await fetch(buildApiUrl(path, options.baseUrl), {
       ...init,
       body,
       headers,
+      signal: init.signal ?? timeoutController.signal,
     });
     const payload = await parseResponsePayload(response);
 
     if (!response.ok) {
-      const message = getErrorMessage(payload, `Request failed with status ${response.status}`);
+      // The backend writes a user-facing, localized `message` for every error: show it, not the code.
+      const message = getErrorMessage(payload, GENERIC_REQUEST_ERROR_MESSAGE);
 
-      if (response.status === 401) {
+      if (
+        response.status === 401 &&
+        token &&
+        options.allowTokenRefresh !== false &&
+        !hasRetriedAfterRefresh
+      ) {
+        try {
+          await refreshApiAccessToken();
+          return executeApiFetch<T>(path, init, options, true);
+        } catch {
+          if (options.handleUnauthorized !== false) {
+            await apiClientAuthConfig.onUnauthorized?.();
+          }
+
+          throw new ApiError(message, response.status, payload);
+        }
+      }
+
+      if (response.status === 401 && options.handleUnauthorized !== false) {
         await apiClientAuthConfig.onUnauthorized?.();
+      }
+
+      if (isLinkedInRecoveryResponse(response, payload)) {
+        await apiClientAuthConfig.onLinkedInRecoveryRequired?.({
+          errorReason: getLinkedInRecoveryReason(payload),
+          message: getStringProperty(payload, 'message'),
+        });
       }
 
       throw new ApiError(message, response.status, payload);
@@ -120,6 +239,20 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
       throw error;
     }
 
-    throw new ApiError('Network request failed', 0);
+    if (timeoutController.signal.aborted) {
+      throw new ApiError(REQUEST_TIMEOUT_MESSAGE, 0, { code: 'REQUEST_TIMEOUT' });
+    }
+
+    throw new ApiError(GENERIC_REQUEST_ERROR_MESSAGE, 0);
+  } finally {
+    clearTimeout(timeoutId);
   }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  options: ApiFetchOptions = {}
+): Promise<T> {
+  return executeApiFetch<T>(path, init, options, false);
 }

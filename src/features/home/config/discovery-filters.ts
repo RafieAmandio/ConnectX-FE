@@ -1,14 +1,16 @@
 import type {
   DiscoveryFilterCatalogGroup,
-  DiscoveryFilterSection,
+  DiscoveryFilterField,
   DiscoveryFilterOptionsResponse,
+  DiscoveryFilterQuestion,
+  DiscoveryFilterSection,
   DiscoveryGoalId,
   DiscoveryMode,
 } from '../types/discovery.types';
 
 function createPremiumSectionAccess(enabled = false) {
   return {
-    requiresEntitlement: 'connectx_pro' as const,
+    requiresEntitlement: 'pro' as const,
     enabled,
     errorCode: 'PREMIUM_REQUIRED' as const,
   };
@@ -37,12 +39,12 @@ function createGoalSection(defaultGoal: DiscoveryGoalId): DiscoveryFilterSection
       {
         id: 'goal_explore_startups',
         label: 'Explore Startups',
-        description: 'Find a startup to join',
+        description: 'Browse startups and opportunities',
       },
       {
         id: 'goal_joining_startups',
         label: 'Joining Startups',
-        description: 'Join an existing startup',
+        description: 'Find an early-stage team to join',
       },
     ],
     defaultValue: defaultGoal,
@@ -79,7 +81,8 @@ function createLocationAvailabilitySection(): DiscoveryFilterSection {
         ui: {
           component: 'switch',
         },
-        defaultValue: true,
+        // Off by default: when on, the backend limits the deck to remote-ready people.
+        defaultValue: false,
       },
       {
         id: 'distanceKm',
@@ -106,15 +109,7 @@ const commonIndustrySection: DiscoveryFilterSection = {
     component: 'chips',
     searchable: true,
     collapsible: false,
-  },
-  options: [
-    { id: 'ind_ai', label: 'AI' },
-    { id: 'ind_fintech', label: 'Fintech' },
-    { id: 'ind_healthtech', label: 'Healthtech' },
-    { id: 'ind_edtech', label: 'EdTech' },
-    { id: 'ind_web3', label: 'Web3' },
-    { id: 'ind_saas', label: 'SaaS' },
-  ],
+  }
 };
 
 const commonStageSection: DiscoveryFilterSection = {
@@ -128,8 +123,8 @@ const commonStageSection: DiscoveryFilterSection = {
   options: [
     { id: 'stage_idea', label: 'Idea' },
     { id: 'stage_mvp', label: 'MVP' },
-    { id: 'stage_pre_seed', label: 'Pre-seed' },
-    { id: 'stage_seed', label: 'Seed' },
+    { id: 'stage_live', label: 'Live' },
+    { id: 'stage_scale', label: 'Scale' },
   ],
 };
 
@@ -137,20 +132,10 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
   finding_cofounder: [
     createGoalSection('goal_finding_cofounder'),
     {
-      id: 'skillStrengthIds',
-      title: 'Skill Strength',
+      id: 'skillIds',
+      title: 'Skills',
       type: 'multi_select',
-      ui: { component: 'chips', collapsible: false },
-      options: [
-        { id: 'ss_technical', label: 'Technical' },
-        { id: 'ss_product', label: 'Product' },
-        { id: 'ss_business', label: 'Business' },
-        { id: 'ss_sales', label: 'Sales' },
-        { id: 'ss_marketing', label: 'Marketing' },
-        { id: 'ss_design', label: 'Design' },
-        { id: 'ss_operations', label: 'Operations' },
-        { id: 'ss_finance', label: 'Finance' },
-      ],
+      ui: { component: 'chips', searchable: true, collapsible: false },
     },
     commonIndustrySection,
     createLocationAvailabilitySection(),
@@ -167,17 +152,17 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
     },
     {
       id: 'aiMatchPrecision',
-      title: 'AI Match Precision',
+      title: 'AI Connection Precision',
       type: 'group',
       access: createPremiumSectionAccess(),
       ui: { component: 'group', collapsible: true, defaultCollapsed: false },
       fields: [
         {
           id: 'minimumMatchScore',
-          title: 'Minimum Match Score',
+          title: 'Minimum Connection Score',
           type: 'range',
           ui: { component: 'slider', suffix: '%' },
-          min: 50,
+          min: 80,
           max: 99,
           step: 1,
           defaultValue: 81,
@@ -198,7 +183,7 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
         },
         {
           id: 'showAiExplainWhyMatch',
-          title: 'Show AI Explain Why Match',
+          title: 'Show AI Explain for this Connection',
           type: 'boolean',
           ui: { component: 'switch' },
           defaultValue: false,
@@ -356,7 +341,7 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
       fields: [
         {
           id: 'minimumMatchScore',
-          title: 'Minimum Match Score',
+          title: 'Minimum Connection Score',
           type: 'range',
           ui: { component: 'slider', suffix: '%' },
           min: 50,
@@ -379,7 +364,7 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
         },
         {
           id: 'showAiExplainWhyMatch',
-          title: 'Show AI Explain Why Match',
+          title: 'Show AI Explain for this Connection',
           type: 'boolean',
           ui: { component: 'switch' },
           defaultValue: false,
@@ -554,7 +539,7 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
         },
         {
           id: 'showAiExplainWhyMatch',
-          title: 'Show AI Explain Why Match',
+          title: 'Show AI Explain for this Connection',
           type: 'boolean',
           ui: { component: 'switch' },
           defaultValue: false,
@@ -570,32 +555,26 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
       id: 'founderTypeIds',
       title: 'Founder Type',
       type: 'multi_select',
-      ui: { component: 'chips', collapsible: false },
-      options: [
-        { id: 'ft_technical_founder', label: 'Technical Founder' },
-        { id: 'ft_business_founder', label: 'Business Founder' },
-        { id: 'ft_product_founder', label: 'Product Founder' },
-        { id: 'ft_operator_founder', label: 'Operator Founder' },
-      ],
+      ui: { component: 'checkbox_list', searchable: true, collapsible: false },
     },
     createLocationAvailabilitySection(),
     {
-      id: 'founderQuality',
-      title: 'Founder Quality',
+      id: 'startupQuality',
+      title: 'Startup Quality',
       type: 'group',
       access: createPremiumSectionAccess(),
       ui: { component: 'group', collapsible: true, defaultCollapsed: false },
       fields: [
         {
-          id: 'backgroundIds',
-          title: 'Background',
+          id: 'founderBackgroundIds',
+          title: 'Founder Background',
           type: 'multi_select',
           ui: { component: 'checkbox_list' },
           options: [
-            { id: 'fq_startup_experience', label: 'Startup Experience' },
-            { id: 'fq_exit', label: 'Startup Exit' },
-            { id: 'fq_fundraising_exposure', label: 'Fundraising Exposure' },
-            { id: 'fq_accelerator_background', label: 'Accelerator Background' },
+            { id: 'sq_repeat_founder', label: 'Repeat Founder' },
+            { id: 'sq_startup_exit', label: 'Startup Exit' },
+            { id: 'sq_vc_backed_founder', label: 'VC-backed Founder' },
+            { id: 'sq_strong_founder_background', label: 'Strong Founder Background' },
           ],
         },
       ],
@@ -664,7 +643,7 @@ export const discoveryFilterSectionsByMode: Record<DiscoveryMode, DiscoveryFilte
   ],
 };
 
-const CATALOG_SECTION_IDS = new Set(['industryIds', 'skillIds', 'roleNeededIds']);
+const CATALOG_SECTION_IDS = new Set(['industryIds', 'skillIds', 'roleNeededIds', 'founderTypeIds']);
 const CATALOG_FIELD_IDS = new Set(['languageIds']);
 
 function cloneSection(section: DiscoveryFilterSection): DiscoveryFilterSection {
@@ -684,7 +663,7 @@ export function flattenDiscoveryFilterCatalogGroups(groups: DiscoveryFilterCatal
 
 function getCatalogOptions(
   sectionOrFieldId: string,
-  filterOptionsResponse?: DiscoveryFilterOptionsResponse
+  filterOptionsResponse: DiscoveryFilterOptionsResponse | undefined
 ) {
   if (!filterOptionsResponse) {
     return [];
@@ -699,9 +678,46 @@ function getCatalogOptions(
       return flattenDiscoveryFilterCatalogGroups(filterOptionsResponse.data.roles);
     case 'languageIds':
       return flattenDiscoveryFilterCatalogGroups(filterOptionsResponse.data.languages);
+    case 'founderTypeIds':
+      return flattenDiscoveryFilterCatalogGroups(filterOptionsResponse.data.founderTypes ?? []);
     default:
       return [];
   }
+}
+
+function getCityQuestion(
+  filterOptionsResponse?: DiscoveryFilterOptionsResponse
+): DiscoveryFilterQuestion | undefined {
+  return filterOptionsResponse?.data.city;
+}
+
+function getCityFilterField(
+  filterOptionsResponse?: DiscoveryFilterOptionsResponse
+): DiscoveryFilterField | null {
+  const city = getCityQuestion(filterOptionsResponse);
+
+  if (!city || city.type !== 'searchable_dropdown') {
+    return null;
+  }
+
+  return {
+    id: 'city',
+    title: city.label ?? '',
+    type: city.type,
+    ui: {
+      component: 'searchable_dropdown',
+      placeholder: city.placeholder,
+      searchable: city.meta?.searchable ?? true,
+    },
+    options: city.options.map((option) => ({
+      id: option.id,
+      label: option.label,
+      group: option.group,
+      value: option.value,
+    })),
+    placeholder: city.placeholder,
+    required: city.required,
+  };
 }
 
 export function getDiscoveryFilterSections(
@@ -716,6 +732,20 @@ export function getDiscoveryFilterSections(
     }
 
     if (nextSection.fields?.length) {
+      const cityFilterField =
+        nextSection.id === 'locationAvailability' ? getCityFilterField(filterOptionsResponse) : null;
+
+      if (cityFilterField && !nextSection.fields.some((field) => field.id === cityFilterField.id)) {
+        const workArrangementIndex = nextSection.fields.findIndex((field) => field.id === 'workArrangementIds');
+        const insertIndex = workArrangementIndex >= 0 ? workArrangementIndex + 1 : 0;
+
+        nextSection.fields = [
+          ...nextSection.fields.slice(0, insertIndex),
+          cityFilterField,
+          ...nextSection.fields.slice(insertIndex),
+        ];
+      }
+
       nextSection.fields = nextSection.fields.map((field) => {
         if (!CATALOG_FIELD_IDS.has(field.id)) {
           return field;

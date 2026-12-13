@@ -1,4 +1,6 @@
-import { ApiError, apiFetch } from '@shared/services/api';
+import type { DiscoverySide } from '@features/auth/types/auth.types';
+import { ApiError, apiFetch, getApiAccessToken } from '@shared/services/api';
+import { buildApiUrl } from '@shared/services/api/config';
 import { isExpoDevModeEnabled, parseBooleanEnv } from '@shared/utils/env';
 
 import {
@@ -9,6 +11,8 @@ import type {
   DiscoveryCardFeedInput,
   DiscoveryCardsRequest,
   DiscoveryCardsResponse,
+  DiscoveryCitySearchResponse,
+  DiscoveryFilterQuestionOption,
   DiscoveryFilterOptionsResponse,
   DiscoveryMode,
   DiscoverySwipeHistoryEntry,
@@ -19,11 +23,6 @@ import type {
   SwipeActionRequest,
   SwipeActionResponse,
 } from '../types/discovery.types';
-
-const mockDiscoveryFilterOptionsResponsesByMode = require('../mock/discovery-filter-options.responses.json') as Record<
-  DiscoveryMode,
-  DiscoveryFilterOptionsResponse
->;
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 20;
@@ -83,15 +82,19 @@ export function getMockDiscoveryCardsResponse(
 }
 
 export function isDiscoveryCardsMockEnabled() {
-  return isExpoDevModeEnabled();
+  return parseBooleanEnv(process.env.EXPO_PUBLIC_MOCK_DISCOVERY_CARDS) ?? false;
+}
+
+export function isMergeMockDiscoveryCardsEnabled() {
+  return parseBooleanEnv(process.env.EXPO_PUBLIC_MERGE_MOCK_DISCOVERY_CARDS) ?? false;
 }
 
 export const DISCOVERY_API = {
   CARDS: '/api/v1/discovery/cards',
+  CITIES_SEARCH: '/api/v1/discovery/cities/search',
   FILTER_OPTIONS: '/api/v1/discovery/filter-options',
   ACTION: (targetId: string) => `/api/v1/discovery/cards/${targetId}/action`,
   REWIND: '/api/v1/discovery/swipes/rewind',
-  SPOTLIGHT_ACTIVATE: '/api/v1/discovery/spotlight/activate',
 } as const;
 
 function normalizeLimit(limit?: number) {
@@ -117,6 +120,10 @@ function buildDiscoveryCardsPayload({
     payload.filters = request.filters;
   }
 
+  if (request?.includeBelowMinimum) {
+    payload.includeBelowMinimum = true;
+  }
+
   payload.pagination = {
     limit: normalizeLimit(limit),
   };
@@ -128,27 +135,126 @@ function buildDiscoveryCardsPayload({
   return payload;
 }
 
-export function getMockDiscoveryFilterOptionsResponse(mode: DiscoveryMode) {
-  const response = mockDiscoveryFilterOptionsResponsesByMode[mode];
+function maskToken(token: string | null) {
+  if (!token) {
+    return null;
+  }
 
-  return JSON.parse(JSON.stringify(response)) as DiscoveryFilterOptionsResponse;
+  if (token.length <= 12) {
+    return `${token.slice(0, 4)}...`;
+  }
+
+  return `${token.slice(0, 6)}...${token.slice(-6)}`;
+}
+
+function summarizeDiscoveryCardsResponse(response: DiscoveryCardsResponse) {
+  return {
+    hasMore: response.data.hasMore,
+    itemCount: response.data.items.length,
+    message: response.message,
+    nextCursor: response.data.nextCursor,
+    success: response.success,
+  };
+}
+
+function summarizeDiscoveryCardsError(error: unknown) {
+  if (error instanceof ApiError) {
+    const payload =
+      error.payload && typeof error.payload === 'object' ? error.payload : null;
+    const errorPayload =
+      payload && 'error' in payload && payload.error && typeof payload.error === 'object'
+        ? payload.error
+        : null;
+
+    return {
+      message: error.message,
+      payloadMessage:
+        payload && 'message' in payload && typeof payload.message === 'string'
+          ? payload.message
+          : null,
+      status: error.status,
+      success:
+        payload && 'success' in payload && typeof payload.success === 'boolean'
+          ? payload.success
+          : false,
+      error: errorPayload,
+    };
+  }
+
+  return {
+    message: error instanceof Error ? error.message : 'Unknown discovery cards error.',
+    status: null,
+    success: false,
+  };
 }
 
 export async function fetchDiscoveryCards(input: DiscoveryCardFeedInput = {}) {
   const payload = buildDiscoveryCardsPayload(input);
+  const token = await getApiAccessToken();
+  const requestLog = {
+    body: payload,
+    hasToken: Boolean(token),
+    method: 'POST',
+    tokenPreview: maskToken(token),
+    url: buildApiUrl(DISCOVERY_API.CARDS),
+  };
 
   if (isExpoDevModeEnabled()) {
-    console.log('[Discovery] fetch cards payload', payload);
+    console.log('[Discovery] fetch cards request', JSON.stringify(requestLog, null, 2));
   }
 
   if (isDiscoveryCardsMockEnabled()) {
-    return getMockDiscoveryCardsResponse(input.limit, input.cursor, input.request);
+    console.log(
+      '[Discovery] fetch cards using mock; backend API was not called',
+      JSON.stringify(requestLog, null, 2)
+    );
+    const mockResponse = getMockDiscoveryCardsResponse(input.limit, input.cursor, input.request);
+
+    console.log(
+      '[Discovery] generate candidate result',
+      JSON.stringify(
+        {
+          request: payload,
+          response: summarizeDiscoveryCardsResponse(mockResponse),
+          source: 'mock',
+        },
+        null,
+        2
+      )
+    );
+
+    return mockResponse;
   }
 
-  return apiFetch<DiscoveryCardsResponse>(DISCOVERY_API.CARDS, {
-    body: payload as unknown as BodyInit,
-    method: 'POST',
-  });
+  console.log('[Discovery] fetch cards using api', JSON.stringify(requestLog, null, 2));
+  let response: DiscoveryCardsResponse;
+
+  try {
+    response = await apiFetch<DiscoveryCardsResponse>(DISCOVERY_API.CARDS, {
+      body: payload as unknown as BodyInit,
+      method: 'POST',
+    });
+  } catch (error) {
+    console.log(
+      '[Discovery] generate candidate result',
+      JSON.stringify(
+        {
+          error: summarizeDiscoveryCardsError(error),
+          request: payload,
+          source: 'api',
+        },
+        null,
+        2
+      )
+    );
+
+    throw error;
+  }
+
+  console.log(response, 'erspones'
+  );
+
+  return response;
 }
 
 export async function fetchDiscoveryFilterOptions(mode: DiscoveryMode) {
@@ -156,13 +262,47 @@ export async function fetchDiscoveryFilterOptions(mode: DiscoveryMode) {
     console.log('[Discovery] fetch filter options mode', mode);
   }
 
-  if (isDiscoveryCardsMockEnabled()) {
-    return getMockDiscoveryFilterOptionsResponse(mode);
-  }
-
-  return apiFetch<DiscoveryFilterOptionsResponse>(
+  const response = await apiFetch<DiscoveryFilterOptionsResponse>(
     `${DISCOVERY_API.FILTER_OPTIONS}?mode=${encodeURIComponent(mode)}`
   );
+
+  if (isExpoDevModeEnabled()) {
+    console.log('[Discovery] fetch filter options source', {
+      cityOptionCount: response.data.city?.options.length ?? 0,
+      mode,
+      source: 'api',
+    });
+  }
+
+  return response;
+}
+
+function normalizeDiscoveryCitySearchOptions(
+  response: DiscoveryCitySearchResponse
+): DiscoveryFilterQuestionOption[] {
+  if (Array.isArray(response)) {
+    return response;
+  }
+
+  return response.data?.options ?? response.options ?? [];
+}
+
+export async function searchDiscoveryCities({
+  query,
+  signal,
+}: {
+  query: string;
+  signal?: AbortSignal;
+}) {
+  const params = new URLSearchParams({
+    q: query,
+  });
+  const response = await apiFetch<DiscoveryCitySearchResponse>(
+    `${DISCOVERY_API.CITIES_SEARCH}?${params.toString()}`,
+    { signal }
+  );
+
+  return normalizeDiscoveryCitySearchOptions(response);
 }
 
 export async function postSwipeAction(targetId: string, payload: SwipeActionRequest) {
@@ -184,10 +324,40 @@ export async function postSwipeAction(targetId: string, payload: SwipeActionRequ
     });
   }
 
-  return apiFetch<SwipeActionResponse>(DISCOVERY_API.ACTION(targetId), {
-    body: payload as unknown as BodyInit,
-    method: 'POST',
-  });
+  try {
+    const response = await apiFetch<SwipeActionResponse>(DISCOVERY_API.ACTION(targetId), {
+      body: payload as unknown as BodyInit,
+      method: 'POST',
+    });
+
+    console.log('[Discovery] swipe action api response', JSON.stringify({
+      payload,
+      response,
+      targetId,
+    }, null, 2));
+
+    return response;
+  } catch (error) {
+    console.log('[Discovery] swipe action api error', JSON.stringify({
+      error:
+        error instanceof ApiError
+          ? {
+            message: error.message,
+            payload: error.payload,
+            status: error.status,
+          }
+          : error instanceof Error
+            ? {
+              message: error.message,
+              name: error.name,
+            }
+            : error,
+      payload,
+      targetId,
+    }, null, 2));
+
+    throw error;
+  }
 }
 
 export async function postRewindAction(
@@ -206,7 +376,7 @@ export async function postRewindAction(
         error: {
           code: 'DISCOVERY_REWIND_PREMIUM_REQUIRED',
           details: {
-            requiredEntitlement: 'connectx_pro',
+            requiredEntitlement: 'pro',
           },
         },
       });
@@ -249,9 +419,12 @@ export async function postRewindAction(
   });
 }
 
-export async function postSpotlightActivation(payload: SpotlightActivationRequest = {}) {
-  return apiFetch<SpotlightActivationSuccessResponse>(DISCOVERY_API.SPOTLIGHT_ACTIVATE, {
-    body: payload as unknown as BodyInit,
+
+// Switches the active side to one the person already onboarded for (#156); 409
+// DISCOVERY_ONBOARDING_REQUIRED when they never did.
+export async function switchActiveDiscoverySide(mode: DiscoverySide) {
+  return apiFetch<unknown>('/api/v1/me/mode', {
+    body: { mode } as unknown as BodyInit,
     method: 'POST',
   });
 }

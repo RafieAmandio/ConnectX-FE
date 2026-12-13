@@ -1,12 +1,15 @@
 import { Redirect, Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import React from 'react';
-import { Keyboard, KeyboardAvoidingView, Platform, Pressable, TouchableOpacity, View } from 'react-native';
+import { Keyboard, Pressable, TouchableOpacity, View } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppButton, AppInput, AppText } from '@shared/components';
 import { ApiError } from '@shared/services/api';
 
 import { useAuth } from '../hooks/use-auth';
 import { getRouteForAuthPhase } from '../utils/auth-routing';
+import { getWhatsappNumberError, normalizeWhatsappNumber } from '../utils/whatsapp-validation';
 
 const CANVAS_BG = '#212121';
 const ACCENT = '#FF9A3E';
@@ -14,49 +17,9 @@ const FIELD_BORDER = '#383838';
 const TEXT_MUTED = '#98A2B3';
 const TEXT_SOFT = '#667085';
 
-function normalizeWhatsappNumber(value: string) {
-  const trimmedValue = value.trim();
-
-  if (!trimmedValue) {
-    return '';
-  }
-
-  const hasLeadingPlus = trimmedValue.startsWith('+');
-  const digitsOnly = trimmedValue.replace(/\D/g, '');
-
-  if (!digitsOnly) {
-    return '';
-  }
-
-  if (hasLeadingPlus) {
-    return `+${digitsOnly}`;
-  }
-
-  if (digitsOnly.startsWith('62')) {
-    return `+${digitsOnly}`;
-  }
-
-  if (digitsOnly.startsWith('0')) {
-    return `+62${digitsOnly.slice(1)}`;
-  }
-
-  return `+${digitsOnly}`;
-}
-
-function getWhatsappNumberError(value: string) {
-  if (!value) {
-    return 'WhatsApp number is required.';
-  }
-
-  if (!/^\+\d{10,15}$/.test(value)) {
-    return 'Use a format like +6281234567890.';
-  }
-
-  return null;
-}
-
 export function VerifyWhatsappScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const {
     authPhase,
     isHydrated,
@@ -118,9 +81,14 @@ export function VerifyWhatsappScreen() {
     setIsSendingOtp(true);
 
     try {
-      await sendWhatsappOtp({ whatsapp_number: normalizedNumber });
+      const result = await sendWhatsappOtp({ whatsapp_number: normalizedNumber });
       setStatusTone('signal');
-      router.push('/verify-otp');
+      if (result.session.authPhase === 'pending_whatsapp_verification') {
+        router.push('/verify-otp');
+        return;
+      }
+
+      router.replace(getRouteForAuthPhase(result.session.authPhase));
     } catch (error: unknown) {
       setStatusTone('danger');
 
@@ -138,13 +106,15 @@ export function VerifyWhatsappScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       className="flex-1"
       style={{ backgroundColor: CANVAS_BG }}
     >
       <Stack.Screen options={{ headerShown: false }} />
       <Pressable className="flex-1" onPress={Keyboard.dismiss} accessible={false}>
-        <View className="flex-1 px-5 pt-16 pb-8">
+        <View
+          className="flex-1 px-5 pt-16"
+          style={{ paddingBottom: Math.max(insets.bottom + 24, 32) }}>
 
           <View className="flex-row justify-end items-center h-12">
             <TouchableOpacity onPress={() => signOut()} className="py-2">
@@ -163,7 +133,7 @@ export function VerifyWhatsappScreen() {
                 Enter WhatsApp Number
               </AppText>
               <AppText className="text-base leading-6" style={{ color: TEXT_MUTED }}>
-                We&apos;ll send a 6-digit code to verify your identity.
+                We&apos;ll send a 6-digit code to this number on WhatsApp.
               </AppText>
             </View>
 

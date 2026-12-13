@@ -1,32 +1,34 @@
 import { ApiError, apiFetch } from '@shared/services/api';
-import { isExpoDevModeEnabled, parseBooleanEnv } from '@shared/utils/env';
-
-import {
-  createMockStartupInvitationResponse,
-  getMockAcceptedStartupId,
-  getMockStartupInvitationsResponse,
-  getMockTeamOverviewResponse,
-  respondToMockStartupInvitation,
-} from '../mock/team.mock';
+import type { ViewerContext } from '@features/home/services/discovery-viewer-context';
 import type {
   CreateStartupInvitationRequest,
   CreateStartupInvitationResponse,
   FetchStartupInvitationsResponse,
   RespondToStartupInvitationRequest,
   RespondToStartupInvitationResponse,
+  RevokeStartupInvitationResponse,
   StartupInvitation,
+  StartupInvitationOptionsResponse,
+  StartupTeamOverview,
+  TeamCompleteness,
+  TeamMember,
+  TeamMemberMutationResponse,
   TeamOverviewResponse,
   UpdateRequiredRolesRequest,
   UpdateRequiredRolesResponse,
+  UpdateTeamMemberRequest,
 } from '../types/team.types';
 
 export const TEAM_API = {
   OVERVIEW: '/api/v1/me/startup/team-overview',
   INVITATIONS: '/api/v1/me/startup/invitations',
+  INVITATION: (invitationId: string) => `/api/v1/me/startup/invitations/${invitationId}`,
+  INVITATION_OPTIONS: '/api/v1/me/startup/invitation-options',
   STARTUP_INVITATIONS: '/api/v1/me/startup-invitations',
   RESPOND_TO_STARTUP_INVITATION: (invitationId: string) =>
     `/api/v1/me/startup-invitations/${invitationId}/respond`,
   REQUIRED_ROLES: (startupId: string) => `/api/v1/startups/${startupId}/required-roles`,
+  TEAM_MEMBER: (startupId: string, memberId: string) => `/api/v1/startups/${startupId}/team-members/${memberId}`,
 } as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -35,6 +37,72 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isTeamEntityOption(value: unknown) {
   return isRecord(value) && typeof value.id === 'string' && typeof value.label === 'string';
+}
+
+function isTeamCatalogOption(value: unknown) {
+  return (
+    isRecord(value) &&
+    (value.id === null || typeof value.id === 'string') &&
+    (value.label === null || typeof value.label === 'string')
+  );
+}
+
+function isStringArray(value: unknown) {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isTeamInviteCommitmentOption(value: unknown) {
+  return (
+    isRecord(value) &&
+    (value.id === 'full_time' || value.id === 'part_time' || value.id === 'advisor') &&
+    typeof value.label === 'string'
+  );
+}
+
+function isTeamMember(payload: unknown) {
+  if (!isRecord(payload)) {
+    return false;
+  }
+
+  return (
+    typeof payload.id === 'string' &&
+    typeof payload.userId === 'string' &&
+    typeof payload.name === 'string' &&
+    isTeamEntityOption(payload.role) &&
+    typeof payload.commitment === 'string' &&
+    typeof payload.equityPercent === 'number' &&
+    (payload.avatarUrl === null || typeof payload.avatarUrl === 'string') &&
+    typeof payload.status === 'string' &&
+    (!('availableActions' in payload) || isStringArray(payload.availableActions))
+  );
+}
+
+function isRequiredRole(payload: unknown) {
+  return (
+    isTeamEntityOption(payload) &&
+    isRecord(payload) &&
+    (!('status' in payload) || typeof payload.status === 'string')
+  );
+}
+
+function isTeamCompleteness(payload: unknown) {
+  return (
+    isRecord(payload) &&
+    typeof payload.percent === 'number' &&
+    typeof payload.filledRoles === 'number' &&
+    typeof payload.targetRoles === 'number'
+  );
+}
+
+function isStartupOverview(payload: unknown) {
+  return (
+    isRecord(payload) &&
+    typeof payload.id === 'string' &&
+    typeof payload.name === 'string' &&
+    (payload.description === null || typeof payload.description === 'string') &&
+    isTeamCatalogOption(payload.industry) &&
+    isTeamCatalogOption(payload.stage)
+  );
 }
 
 function hasUsableStartupInvitation(payload: unknown): payload is StartupInvitation {
@@ -51,9 +119,9 @@ function hasUsableStartupInvitation(payload: unknown): payload is StartupInvitat
     isRecord(payload.startup) &&
     typeof payload.startup.id === 'string' &&
     typeof payload.startup.name === 'string' &&
-    typeof payload.startup.description === 'string' &&
-    isTeamEntityOption(payload.startup.industry) &&
-    isTeamEntityOption(payload.startup.stage) &&
+    (payload.startup.description === null || typeof payload.startup.description === 'string') &&
+    isTeamCatalogOption(payload.startup.industry) &&
+    isTeamCatalogOption(payload.startup.stage) &&
     isRecord(payload.inviter) &&
     typeof payload.inviter.userId === 'string' &&
     typeof payload.inviter.name === 'string' &&
@@ -63,22 +131,138 @@ function hasUsableStartupInvitation(payload: unknown): payload is StartupInvitat
   );
 }
 
-function hasUsableTeamOverviewResponse(payload: unknown): payload is TeamOverviewResponse {
-  if (!isRecord(payload) || !('data' in payload)) {
-    return false;
+function normalizeTeamOverviewResponse(payload: unknown): TeamOverviewResponse | null {
+  if (!isRecord(payload) || !('data' in payload) || !isRecord(payload.data)) {
+    return null;
   }
 
   const data = payload.data;
 
-  if (!isRecord(data)) {
-    return false;
+  if (
+    isRecord(data.viewerContext) &&
+    typeof data.viewerContext.kind === 'string' &&
+    typeof data.viewerContext.hasActiveStartup === 'boolean' &&
+    (data.viewerContext.startupId === null || typeof data.viewerContext.startupId === 'string') &&
+    (data.viewerContext.membershipId === null || typeof data.viewerContext.membershipId === 'string') &&
+    (data.startup === null || isStartupOverview(data.startup)) &&
+    isRecord(data.teamRoster) &&
+    typeof data.teamRoster.title === 'string' &&
+    Array.isArray(data.teamRoster.members) &&
+    data.teamRoster.members.every((member) => isTeamMember(member)) &&
+    isRecord(data.teamRoster.actions) &&
+    typeof data.teamRoster.actions.inviteViaLink === 'boolean' &&
+    typeof data.teamRoster.actions.addFromMatches === 'boolean' &&
+    isRecord(data.myApplications) &&
+    typeof data.myApplications.title === 'string' &&
+    isRecord(data.myApplications.stats) &&
+    typeof data.myApplications.stats.applied === 'number' &&
+    typeof data.myApplications.stats.inReview === 'number' &&
+    typeof data.myApplications.stats.interviews === 'number' &&
+    Array.isArray(data.myApplications.items) &&
+    data.myApplications.items.every(
+      (application) =>
+        isRecord(application) &&
+        typeof application.id === 'string' &&
+        typeof application.startupId === 'string' &&
+        typeof application.startupName === 'string' &&
+        (!('startupInitials' in application) || typeof application.startupInitials === 'string') &&
+        (!('industryLabel' in application) || typeof application.industryLabel === 'string') &&
+        (!('stageLabel' in application) || typeof application.stageLabel === 'string') &&
+        isTeamEntityOption(application.role) &&
+        (!('openRoles' in application) ||
+          (Array.isArray(application.openRoles) && application.openRoles.every((role) => isTeamEntityOption(role)))) &&
+        (!('matchScore' in application) || typeof application.matchScore === 'number') &&
+        (!('teamMemberCount' in application) || typeof application.teamMemberCount === 'number') &&
+        typeof application.appliedAt === 'string' &&
+        typeof application.status === 'string' &&
+        typeof application.statusLabel === 'string'
+    ) &&
+    isRecord(data.myApplications.actions) &&
+    typeof data.myApplications.actions.browseStartups === 'boolean' &&
+    typeof data.myApplications.actions.discoverMoreStartups === 'boolean' &&
+    isRecord(data.teamInvites) &&
+    typeof data.teamInvites.title === 'string' &&
+    Array.isArray(data.teamInvites.items) &&
+    data.teamInvites.items.every(
+      (invitation) =>
+        isRecord(invitation) &&
+        typeof invitation.id === 'string' &&
+        (invitation.direction === 'sent' || invitation.direction === 'received') &&
+        typeof invitation.startupId === 'string' &&
+        typeof invitation.startupName === 'string' &&
+        isTeamEntityOption(invitation.role) &&
+        typeof invitation.email === 'string' &&
+        typeof invitation.sentAt === 'string' &&
+        typeof invitation.status === 'string' &&
+        isStringArray(invitation.availableActions)
+    ) &&
+    isTeamCompleteness(data.teamCompleteness) &&
+    Array.isArray(data.requiredRoles) &&
+    data.requiredRoles.every((role) => isRequiredRole(role)) &&
+    Array.isArray(data.missingRoles) &&
+    data.missingRoles.every((role) => isTeamEntityOption(role))
+  ) {
+    return payload as TeamOverviewResponse;
   }
 
-  if (!('startup' in data) || !isRecord(data.startup)) {
-    return false;
+  if (
+    isStartupOverview(data.startup) &&
+    isTeamCompleteness(data.teamCompleteness) &&
+    Array.isArray(data.members) &&
+    data.members.every((member) => isTeamMember(member)) &&
+    Array.isArray(data.requiredRoles) &&
+    data.requiredRoles.every((role) => isRequiredRole(role)) &&
+    Array.isArray(data.missingRoles) &&
+    data.missingRoles.every((role) => isTeamEntityOption(role))
+  ) {
+    const startup = data.startup as StartupTeamOverview;
+    const teamCompleteness = data.teamCompleteness as TeamCompleteness;
+    const members = data.members as TeamMember[];
+
+    return {
+      success: Boolean(payload.success),
+      data: {
+        viewerContext: {
+          kind: 'startup_member',
+          hasActiveStartup: true,
+          startupId: startup.id,
+          membershipId: null,
+        },
+        startup,
+        teamRoster: {
+          title: 'Your Team',
+          members,
+          actions: {
+            inviteViaLink: true,
+            addFromMatches: true,
+          },
+        },
+        myApplications: {
+          title: 'My Applications',
+          stats: {
+            applied: 0,
+            inReview: 0,
+            interviews: 0,
+          },
+          items: [],
+          actions: {
+            browseStartups: false,
+            discoverMoreStartups: false,
+          },
+        },
+        teamInvites: {
+          title: 'Team Invites',
+          items: [],
+        },
+        teamCompleteness,
+        members,
+        requiredRoles: data.requiredRoles,
+        missingRoles: data.missingRoles,
+      },
+    };
   }
 
-  return typeof data.startup.id === 'string' && typeof data.startup.name === 'string';
+  return null;
 }
 
 function hasUsableStartupInvitationsResponse(payload: unknown): payload is FetchStartupInvitationsResponse {
@@ -89,6 +273,26 @@ function hasUsableStartupInvitationsResponse(payload: unknown): payload is Fetch
   return (
     Array.isArray(payload.data.invitations) &&
     payload.data.invitations.every((invitation) => hasUsableStartupInvitation(invitation))
+  );
+}
+
+function hasUsableStartupInvitationOptionsResponse(
+  payload: unknown
+): payload is StartupInvitationOptionsResponse {
+  if (!isRecord(payload) || !('data' in payload) || !isRecord(payload.data)) {
+    return false;
+  }
+
+  return (
+    Array.isArray(payload.data.roleOptions) &&
+    payload.data.roleOptions.every((role) => isTeamEntityOption(role)) &&
+    Array.isArray(payload.data.commitmentOptions) &&
+    payload.data.commitmentOptions.every((commitment) => isTeamInviteCommitmentOption(commitment)) &&
+    isRecord(payload.data.equity) &&
+    typeof payload.data.equity.min === 'number' &&
+    typeof payload.data.equity.max === 'number' &&
+    typeof payload.data.equity.step === 'number' &&
+    typeof payload.data.equity.defaultValue === 'number'
   );
 }
 
@@ -109,72 +313,71 @@ function hasUsableRespondToStartupInvitationResponse(
   );
 }
 
+function hasUsableRevokeStartupInvitationResponse(
+  payload: unknown
+): payload is RevokeStartupInvitationResponse {
+  if (!isRecord(payload) || !('data' in payload) || !isRecord(payload.data)) {
+    return false;
+  }
+
+  return (
+    typeof payload.success === 'boolean' &&
+    typeof payload.message === 'string' &&
+    typeof payload.data.invitationId === 'string' &&
+    typeof payload.data.status === 'string'
+  );
+}
+
+function hasUsableTeamMemberMutationResponse(payload: unknown): payload is TeamMemberMutationResponse {
+  return isRecord(payload) && typeof payload.success === 'boolean' && typeof payload.message === 'string';
+}
+
 function getApiErrorCode(error: unknown) {
   if (!(error instanceof ApiError) || !error.payload || typeof error.payload !== 'object') {
     return null;
   }
 
-  if (!('code' in error.payload)) {
-    return null;
+  if ('code' in error.payload && typeof error.payload.code === 'string') {
+    return error.payload.code;
   }
 
-  return typeof error.payload.code === 'string' ? error.payload.code : null;
+  if (
+    'error' in error.payload &&
+    error.payload.error &&
+    typeof error.payload.error === 'object' &&
+    'code' in error.payload.error &&
+    typeof error.payload.error.code === 'string'
+  ) {
+    return error.payload.error.code;
+  }
+
+  return null;
 }
 
 export function isNoActiveStartupError(error: unknown) {
   return error instanceof ApiError && error.status === 404 && getApiErrorCode(error) === 'NO_ACTIVE_STARTUP';
 }
 
-function shouldUseMockInvitationFallback(error: unknown) {
-  if (!(error instanceof ApiError)) {
-    return true;
-  }
+function appendViewerContext(path: string, viewerContext: ViewerContext) {
+  const params = new URLSearchParams();
 
-  return error.status === 0 || error.status === 404 || error.status >= 500;
+  params.set('viewer_context', viewerContext);
+
+  return `${path}?${params.toString()}`;
 }
 
-function shouldMockNoActiveStartup() {
-  return (
-    isExpoDevModeEnabled() &&
-    parseBooleanEnv(process.env.EXPO_PUBLIC_MOCK_NO_ACTIVE_STARTUP) === true
+export async function fetchTeamOverview(viewerContext: ViewerContext) {
+  const response = await apiFetch<TeamOverviewResponse>(
+    appendViewerContext(TEAM_API.OVERVIEW, viewerContext)
   );
-}
+  console.log('fetchTeamOverview response:', JSON.stringify(response, null, 2));
+  const normalizedResponse = normalizeTeamOverviewResponse(response);
 
-export async function fetchTeamOverview() {
-  if (shouldMockNoActiveStartup()) {
-    const acceptedStartupId = getMockAcceptedStartupId();
-
-    if (acceptedStartupId) {
-      return getMockTeamOverviewResponse(acceptedStartupId);
-    }
-
-    throw new ApiError('No active startup.', 404, {
-      code: 'NO_ACTIVE_STARTUP',
-      message: 'No active startup.',
-    });
+  if (!normalizedResponse) {
+    throw new Error('Unable to load team data. Please try again.');
   }
 
-  try {
-    const response = await apiFetch<TeamOverviewResponse>(TEAM_API.OVERVIEW);
-
-    if (!hasUsableTeamOverviewResponse(response)) {
-      return getMockTeamOverviewResponse();
-    }
-
-    return response;
-  } catch (error) {
-    if (isNoActiveStartupError(error)) {
-      const acceptedStartupId = getMockAcceptedStartupId();
-
-      if (acceptedStartupId) {
-        return getMockTeamOverviewResponse(acceptedStartupId);
-      }
-
-      throw error;
-    }
-
-    return getMockTeamOverviewResponse();
-  }
+  return normalizedResponse;
 }
 
 export async function updateRequiredRoles(startupId: string, payload: UpdateRequiredRolesRequest) {
@@ -184,62 +387,93 @@ export async function updateRequiredRoles(startupId: string, payload: UpdateRequ
   });
 }
 
-export async function createStartupInvitation(payload: CreateStartupInvitationRequest) {
-  try {
-    return await apiFetch<CreateStartupInvitationResponse>(TEAM_API.INVITATIONS, {
-      body: payload as unknown as BodyInit,
-      method: 'POST',
-    });
-  } catch (error) {
-    if (isNoActiveStartupError(error)) {
-      throw error;
-    }
+export async function updateTeamMember(
+  startupId: string,
+  memberId: string,
+  payload: UpdateTeamMemberRequest
+) {
+  const response = await apiFetch<TeamMemberMutationResponse>(TEAM_API.TEAM_MEMBER(startupId, memberId), {
+    body: payload as unknown as BodyInit,
+    method: 'PATCH',
+  });
 
-    return createMockStartupInvitationResponse(payload);
+  if (!hasUsableTeamMemberMutationResponse(response)) {
+    throw new Error('Unable to update this member. Please try again.');
   }
+
+  return response;
+}
+
+export async function removeTeamMember(startupId: string, memberId: string) {
+  const response = await apiFetch<TeamMemberMutationResponse>(TEAM_API.TEAM_MEMBER(startupId, memberId), {
+    method: 'DELETE',
+  });
+
+  if (!hasUsableTeamMemberMutationResponse(response)) {
+    throw new Error('Unable to remove this member. Please try again.');
+  }
+
+  return response;
+}
+
+export async function createStartupInvitation(payload: CreateStartupInvitationRequest) {
+  return apiFetch<CreateStartupInvitationResponse>(TEAM_API.INVITATIONS, {
+    body: payload as unknown as BodyInit,
+    method: 'POST',
+  });
+}
+
+export async function revokeStartupInvitation(invitationId: string) {
+  const response = await apiFetch<RevokeStartupInvitationResponse>(TEAM_API.INVITATION(invitationId), {
+    method: 'DELETE',
+  });
+
+  if (!hasUsableRevokeStartupInvitationResponse(response)) {
+    throw new Error('Unable to revoke this invitation. Please try again.');
+  }
+
+  return response;
+}
+
+export async function fetchStartupInvitationOptions() {
+  const response = await apiFetch<StartupInvitationOptionsResponse>(
+    appendViewerContext(TEAM_API.INVITATION_OPTIONS, 'startup')
+  );
+
+  if (!hasUsableStartupInvitationOptionsResponse(response)) {
+    throw new Error('Unable to load invitation options. Please try again.');
+  }
+
+  return response;
 }
 
 export async function fetchStartupInvitations() {
-  try {
-    const response = await apiFetch<FetchStartupInvitationsResponse>(TEAM_API.STARTUP_INVITATIONS);
+  const response = await apiFetch<FetchStartupInvitationsResponse>(
+    appendViewerContext(TEAM_API.STARTUP_INVITATIONS, 'talent')
+  );
 
-    if (!hasUsableStartupInvitationsResponse(response)) {
-      return getMockStartupInvitationsResponse();
-    }
-
-    return response;
-  } catch (error) {
-    if (!shouldUseMockInvitationFallback(error)) {
-      throw error;
-    }
-
-    return getMockStartupInvitationsResponse();
+  if (!hasUsableStartupInvitationsResponse(response)) {
+    throw new Error('Unable to load invitations. Please try again.');
   }
+
+  return response;
 }
 
 export async function respondToStartupInvitation(
   invitationId: string,
   payload: RespondToStartupInvitationRequest
 ) {
-  try {
-    const response = await apiFetch<RespondToStartupInvitationResponse>(
-      TEAM_API.RESPOND_TO_STARTUP_INVITATION(invitationId),
-      {
-        body: payload as unknown as BodyInit,
-        method: 'POST',
-      }
-    );
-
-    if (!hasUsableRespondToStartupInvitationResponse(response)) {
-      return respondToMockStartupInvitation(invitationId, payload);
+  const response = await apiFetch<RespondToStartupInvitationResponse>(
+    TEAM_API.RESPOND_TO_STARTUP_INVITATION(invitationId),
+    {
+      body: payload as unknown as BodyInit,
+      method: 'POST',
     }
+  );
 
-    return response;
-  } catch (error) {
-    if (!shouldUseMockInvitationFallback(error)) {
-      throw error;
-    }
-
-    return respondToMockStartupInvitation(invitationId, payload);
+  if (!hasUsableRespondToStartupInvitationResponse(response)) {
+    throw new Error('Unable to respond to this invitation. Please try again.');
   }
+
+  return response;
 }

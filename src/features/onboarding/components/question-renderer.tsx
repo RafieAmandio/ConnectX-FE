@@ -1,6 +1,16 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import React from 'react';
-import { Pressable, ScrollView, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -10,20 +20,45 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { AppCard, AppInput, AppText } from '@shared/components';
+import {
+  getLinkedInInputPrefix,
+  getLinkedInSlugKindForQuestion,
+  normalizeLinkedInSlug,
+} from '@shared/utils/linkedin';
 import { cn } from '@shared/utils/cn';
 
+import { searchOnboardingOptions } from '../services/onboarding-session-service';
 import type {
   CurrencyAmountValue,
   OnboardingAnswerValue,
+  OnboardingLocale,
   OnboardingOption,
   OnboardingQuestion,
 } from '../types/onboarding.types';
 
+const HOME_BACKGROUND = '#262626';
+const SEARCHABLE_DROPDOWN_DEBOUNCE_MS = 400;
+const SEARCHABLE_DROPDOWN_MAX_RENDERED_OPTIONS = 80;
+const SEARCHABLE_DROPDOWN_MIN_QUERY_LENGTH = 2;
+const SINGLE_LINE_TEXT_INPUT_STYLE = {
+  letterSpacing: 0,
+  height: 40,
+  lineHeight: 20,
+  paddingBottom: 0,
+  paddingTop: 0,
+  paddingVertical: 0,
+  textAlignVertical: 'center' as const,
+};
+
 type QuestionRendererProps = {
   error?: string;
+  hideSearchableDropdownResultsUntilQuery?: boolean;
+  locale?: OnboardingLocale;
   onChange: (value: OnboardingAnswerValue) => void;
+  preferLocalOptionSearch?: boolean;
   question: OnboardingQuestion;
   value: OnboardingAnswerValue | undefined;
+  variant?: 'default' | 'dropdown_multi_select' | 'inline_searchable_checkbox_multi_select';
 };
 
 function getStringValue(value: OnboardingAnswerValue | undefined) {
@@ -58,8 +93,55 @@ function getCurrencyValue(value: OnboardingAnswerValue | undefined): CurrencyAmo
   };
 }
 
+function shouldUseHandlePlaceholder(question: OnboardingQuestion) {
+  return question.id === 'q_su_twitter' || question.id === 'q_su_instagram';
+}
+
+function getTextLikePlaceholder(question: OnboardingQuestion) {
+  const linkedInSlugKind = getLinkedInSlugKindForQuestion(question);
+
+  if (linkedInSlugKind === 'profile') {
+    return 'username';
+  }
+
+  if (linkedInSlugKind === 'company') {
+    return 'company-slug';
+  }
+
+  if (question.placeholder) {
+    return question.placeholder;
+  }
+
+  if (shouldUseHandlePlaceholder(question)) {
+    return '@';
+  }
+
+  if (question.type === 'url') {
+    return 'https://';
+  }
+
+  return undefined;
+}
+
 function getSelectedLabel(options: OnboardingOption[] | undefined, value: string) {
   return options?.find((option) => option.value === value)?.label ?? value;
+}
+
+function mergeOptionsByValue(
+  previousOptions: OnboardingOption[],
+  nextOptions: OnboardingOption[]
+) {
+  const optionsByValue = new Map<string, OnboardingOption>();
+
+  for (const option of previousOptions) {
+    optionsByValue.set(option.value, option);
+  }
+
+  for (const option of nextOptions) {
+    optionsByValue.set(option.value, option);
+  }
+
+  return Array.from(optionsByValue.values());
 }
 
 function groupOptions(options: OnboardingOption[] | undefined) {
@@ -73,6 +155,217 @@ function groupOptions(options: OnboardingOption[] | undefined) {
   }
 
   return Array.from(groupedOptions.entries());
+}
+
+type GroupedOptionListItem =
+  | {
+    id: string;
+    label: string;
+    type: 'group';
+  }
+  | {
+    id: string;
+    option: OnboardingOption;
+    type: 'option';
+  };
+
+function flattenGroupedOptions(options: OnboardingOption[]) {
+  const items: GroupedOptionListItem[] = [];
+
+  for (const [groupName, groupedOptions] of groupOptions(options)) {
+    items.push({
+      id: `group:${groupName}`,
+      label: groupName,
+      type: 'group',
+    });
+
+    for (const option of groupedOptions) {
+      items.push({
+        id: `option:${option.id}`,
+        option,
+        type: 'option',
+      });
+    }
+  }
+
+  return items;
+}
+
+type AnchorLayout = {
+  height: number;
+  width: number;
+  x: number;
+  y: number;
+};
+
+type DropdownContentRenderParams = {
+  maxHeight: number;
+};
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max);
+}
+
+function DropdownOverlay({
+  anchorRef,
+  children,
+  header,
+  inlineOnAndroid = true,
+  maxHeight,
+  minWidth,
+  onClose,
+  renderContent,
+  verticalOffset = 0,
+  visible,
+}: {
+  anchorRef: React.RefObject<View | null>;
+  children?: React.ReactNode;
+  header?: React.ReactNode;
+  inlineOnAndroid?: boolean;
+  maxHeight: number;
+  minWidth?: number;
+  onClose: () => void;
+  renderContent?: (params: DropdownContentRenderParams) => React.ReactNode;
+  verticalOffset?: number;
+  visible: boolean;
+}) {
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
+  const [anchorLayout, setAnchorLayout] = React.useState<AnchorLayout | null>(null);
+
+  React.useEffect(() => {
+    if (!visible) {
+      setAnchorLayout(null);
+      return;
+    }
+
+    requestAnimationFrame(() => {
+      anchorRef.current?.measureInWindow((x, y, width, height) => {
+        setAnchorLayout({ height, width, x, y });
+      });
+    });
+  }, [anchorRef, visible]);
+
+  const horizontalPadding = 16;
+  const verticalGap = (Platform.OS === 'android' ? 20 : 8) + verticalOffset;
+
+  if (Platform.OS === 'android' && inlineOnAndroid) {
+    const inlineScrollMaxHeight = Math.max(88, maxHeight - (header ? 72 : 0));
+    return visible ? (
+      <AppCard
+        className="border-transparent p-1"
+        style={{
+          backgroundColor: HOME_BACKGROUND,
+          borderWidth: 0,
+          boxShadow: 'none',
+          marginTop: 16,
+          maxHeight,
+          minWidth,
+          width: '100%',
+        }}>
+        {header}
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+          style={{ maxHeight: inlineScrollMaxHeight }}>
+          {children}
+        </ScrollView>
+      </AppCard>
+    ) : null;
+  }
+
+  const fallbackWidth = windowWidth - horizontalPadding * 2;
+  const anchorWidth = anchorLayout?.width ?? fallbackWidth;
+  const overlayWidth = Math.min(
+    Math.max(anchorWidth, minWidth ?? Math.min(240, fallbackWidth)),
+    fallbackWidth
+  );
+  const overlayLeft = anchorLayout
+    ? clamp(
+      anchorLayout.x,
+      horizontalPadding,
+      Math.max(horizontalPadding, windowWidth - overlayWidth - horizontalPadding)
+    )
+    : horizontalPadding;
+  const anchorBottom = anchorLayout
+    ? anchorLayout.y + anchorLayout.height
+    : windowHeight - 80;
+  const availableBelow = Math.max(
+    0,
+    windowHeight - anchorBottom - verticalGap - horizontalPadding
+  );
+  const availableAbove = Math.max(
+    0,
+    (anchorLayout?.y ?? 0) - verticalGap - horizontalPadding
+  );
+  const shouldOpenAbove = availableBelow < 96 && availableAbove > availableBelow;
+  const preferredOverlayTop = anchorLayout
+    ? shouldOpenAbove
+      ? horizontalPadding
+      : anchorBottom + verticalGap
+    : windowHeight - maxHeight - 32;
+  const availableHeight = shouldOpenAbove
+    ? availableAbove
+    : Math.max(0, windowHeight - preferredOverlayTop - horizontalPadding);
+  const overlayMaxHeight = Math.max(160, Math.min(maxHeight, availableHeight || maxHeight));
+  const overlayTop = anchorLayout
+    ? shouldOpenAbove
+      ? Math.max(
+        horizontalPadding,
+        anchorLayout.y - verticalGap - overlayMaxHeight
+      )
+      : preferredOverlayTop
+    : windowHeight - overlayMaxHeight - 32;
+  const scrollMaxHeight = Math.max(88, overlayMaxHeight - (header ? 72 : 0));
+
+  return (
+    <Modal
+      animationType="fade"
+      onRequestClose={onClose}
+      transparent
+      visible={visible}>
+      <View
+        className="flex-1"
+        style={{ backgroundColor: 'rgba(0,0,0,0.55)' }}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onClose}
+          style={{
+            bottom: 0,
+            left: 0,
+            position: 'absolute',
+            right: 0,
+            top: 0,
+          }}
+        />
+        <AppCard
+          className="border-transparent p-1"
+          style={{
+            backgroundColor: HOME_BACKGROUND,
+            borderWidth: 0,
+            boxShadow: 'none',
+            left: overlayLeft,
+            maxHeight: overlayMaxHeight,
+            position: 'absolute',
+            top: overlayTop,
+            width: overlayWidth,
+          }}>
+          {header}
+          {renderContent ? (
+            renderContent({ maxHeight: scrollMaxHeight })
+          ) : (
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled
+              showsVerticalScrollIndicator
+              style={{ maxHeight: scrollMaxHeight }}>
+              {children}
+            </ScrollView>
+          )}
+        </AppCard>
+      </View>
+    </Modal>
+  );
 }
 
 type CardBadgeStyle = {
@@ -146,6 +439,66 @@ const CARD_BADGE_STYLES: Record<string, CardBadgeStyle> = {
     icon: 'close-circle-outline',
     iconColor: '#CBD4E0',
   },
+  maybe: {
+    bg: '#172734',
+    border: '#2C4C64',
+    icon: 'chatbubble-ellipses-outline',
+    iconColor: '#7DD3FC',
+  },
+  relocate_yes: {
+    bg: '#132A1E',
+    border: '#265238',
+    icon: 'location',
+    iconColor: '#4ADE80',
+  },
+  relocate_maybe: {
+    bg: '#172734',
+    border: '#2C4C64',
+    icon: 'chatbubble-ellipses-outline',
+    iconColor: '#7DD3FC',
+  },
+  relocate_no: {
+    bg: '#1F242E',
+    border: '#2E3547',
+    icon: 'close-circle-outline',
+    iconColor: '#CBD4E0',
+  },
+  remote_pref_hybrid: {
+    bg: '#2A1C10',
+    border: '#5A3C18',
+    icon: 'briefcase-outline',
+    iconColor: '#FF9A3E',
+  },
+  hybrid: {
+    bg: '#2A1C10',
+    border: '#5A3C18',
+    icon: 'briefcase-outline',
+    iconColor: '#FF9A3E',
+  },
+  onsite: {
+    bg: '#132A1E',
+    border: '#265238',
+    icon: 'business-outline',
+    iconColor: '#4ADE80',
+  },
+  remote_preferred: {
+    bg: '#172734',
+    border: '#2C4C64',
+    icon: 'laptop-outline',
+    iconColor: '#7DD3FC',
+  },
+  remote_pref_remote_only: {
+    bg: '#1F242E',
+    border: '#2E3547',
+    icon: 'home-outline',
+    iconColor: '#CBD4E0',
+  },
+  remote_only: {
+    bg: '#1F242E',
+    border: '#2E3547',
+    icon: 'home-outline',
+    iconColor: '#CBD4E0',
+  },
   availability_full_time: {
     bg: '#1F242E',
     border: '#2E3547',
@@ -181,6 +534,12 @@ const CARD_BADGE_STYLES: Record<string, CardBadgeStyle> = {
     border: '#265238',
     icon: 'people',
     iconColor: '#4ADE80',
+  },
+  exp_sold: {
+    bg: '#2A1C10',
+    border: '#5A3C18',
+    icon: 'cash',
+    iconColor: '#FF9A3E',
   },
   exp_none: {
     bg: '#1F242E',
@@ -272,6 +631,116 @@ const CARD_BADGE_STYLES: Record<string, CardBadgeStyle> = {
     icon: 'people-circle',
     iconColor: '#4ADE80',
   },
+  female: {
+    bg: '#2A1626',
+    border: '#56304D',
+    icon: 'gender-female',
+    iconColor: '#F472B6',
+    library: 'mci',
+  },
+  male: {
+    bg: '#142238',
+    border: '#294766',
+    icon: 'gender-male',
+    iconColor: '#60A5FA',
+    library: 'mci',
+  },
+  cash_only: {
+    bg: '#132A1E',
+    border: '#265238',
+    icon: 'cash',
+    iconColor: '#4ADE80',
+  },
+  balanced: {
+    bg: '#122726',
+    border: '#1E4947',
+    icon: 'pie-chart',
+    iconColor: '#5EEAD4',
+  },
+  equity_heavy: {
+    bg: '#2A2312',
+    border: '#564518',
+    icon: 'trending-up',
+    iconColor: '#FFD166',
+  },
+  partial_equity: {
+    bg: '#122726',
+    border: '#1E4947',
+    icon: 'pie-chart',
+    iconColor: '#5EEAD4',
+  },
+  cash_heavy: {
+    bg: '#132A1E',
+    border: '#265238',
+    icon: 'cash',
+    iconColor: '#4ADE80',
+  },
+  paid_position_paid: {
+    bg: '#132A1E',
+    border: '#265238',
+    icon: 'cash',
+    iconColor: '#4ADE80',
+  },
+  paid_position_unpaid: {
+    bg: '#2A1620',
+    border: '#573044',
+    icon: 'close-circle-outline',
+    iconColor: '#FB7185',
+  },
+  paid_position_open: {
+    bg: '#172734',
+    border: '#2C4C64',
+    icon: 'chatbubbles-outline',
+    iconColor: '#7DD3FC',
+  },
+  strict: {
+    bg: '#2A1C10',
+    border: '#5A3C18',
+    icon: 'lock-closed',
+    iconColor: '#FF9A3E',
+  },
+  flexible: {
+    bg: '#1F242E',
+    border: '#2E3547',
+    icon: 'options',
+    iconColor: '#CBD4E0',
+  },
+  no_minimum: {
+    bg: '#172734',
+    border: '#2C4C64',
+    icon: 'leaf-outline',
+    iconColor: '#7DD3FC',
+  },
+  annual: {
+    bg: '#24162E',
+    border: '#43285A',
+    icon: 'calendar',
+    iconColor: '#C48BFF',
+  },
+  monthly: {
+    bg: '#1F242E',
+    border: '#2E3547',
+    icon: 'calendar-outline',
+    iconColor: '#CBD4E0',
+  },
+  IDR: {
+    bg: '#132A1E',
+    border: '#265238',
+    icon: 'cash',
+    iconColor: '#4ADE80',
+  },
+  USD: {
+    bg: '#122726',
+    border: '#1E4947',
+    icon: 'logo-usd',
+    iconColor: '#5EEAD4',
+  },
+  SGD: {
+    bg: '#2A2312',
+    border: '#564518',
+    icon: 'wallet',
+    iconColor: '#FFD166',
+  },
   default: {
     bg: '#2A2117',
     border: '#3A2E1E',
@@ -280,8 +749,48 @@ const CARD_BADGE_STYLES: Record<string, CardBadgeStyle> = {
   },
 };
 
-function getCardBadgeStyle(option: OnboardingOption): CardBadgeStyle {
-  return CARD_BADGE_STYLES[option.icon ?? 'default'] ?? CARD_BADGE_STYLES.default;
+const SELECTED_DEFAULT_CARD_BADGE_STYLE: CardBadgeStyle = {
+  bg: '#FF9A3E',
+  border: '#FFB25F',
+  icon: 'checkmark',
+  iconColor: '#1A1208',
+};
+
+function getCardBadgeStyleKey(option: OnboardingOption) {
+  return option.icon ?? option.value;
+}
+
+function getCardBadgeStyle(option: OnboardingOption, isSelected = false): CardBadgeStyle {
+  const styleKey = getCardBadgeStyleKey(option);
+
+  if (isSelected && !CARD_BADGE_STYLES[styleKey]) {
+    return SELECTED_DEFAULT_CARD_BADGE_STYLE;
+  }
+
+  return CARD_BADGE_STYLES[styleKey] ?? CARD_BADGE_STYLES.default;
+}
+
+function getMappedCardBadgeStyle(option: OnboardingOption) {
+  return CARD_BADGE_STYLES[getCardBadgeStyleKey(option)] ?? null;
+}
+
+function getRenderableDropdownOption(
+  question: OnboardingQuestion,
+  option: OnboardingOption
+): OnboardingOption {
+  if (question.id !== 'q_remote_pref') {
+    return option;
+  }
+
+  if (option.value === 'hybrid') {
+    return { ...option, icon: 'remote_pref_hybrid' };
+  }
+
+  if (option.value === 'remote_only') {
+    return { ...option, icon: 'remote_pref_remote_only' };
+  }
+
+  return option;
 }
 
 function CardBadgeIcon({ badge, size = 26 }: { badge: CardBadgeStyle; size?: number }) {
@@ -298,6 +807,40 @@ function CardBadgeIcon({ badge, size = 26 }: { badge: CardBadgeStyle; size?: num
   return (
     <Ionicons
       color={badge.iconColor}
+      name={badge.icon as React.ComponentProps<typeof Ionicons>['name']}
+      size={size}
+    />
+  );
+}
+
+function InlineOptionIcon({
+  isSelected,
+  option,
+  size = 18,
+}: {
+  isSelected: boolean;
+  option: OnboardingOption;
+  size?: number;
+}) {
+  const badge = getMappedCardBadgeStyle(option);
+
+  if (!badge) {
+    return null;
+  }
+
+  if (badge.library === 'mci') {
+    return (
+      <MaterialCommunityIcons
+        color={isSelected ? '#FF9A3E' : badge.iconColor}
+        name={badge.icon as React.ComponentProps<typeof MaterialCommunityIcons>['name']}
+        size={size}
+      />
+    );
+  }
+
+  return (
+    <Ionicons
+      color={isSelected ? '#FF9A3E' : badge.iconColor}
       name={badge.icon as React.ComponentProps<typeof Ionicons>['name']}
       size={size}
     />
@@ -360,6 +903,7 @@ function TextLikeQuestion({
   value: string;
 }) {
   const [isFocused, setIsFocused] = React.useState(false);
+  const linkedInSlugKind = getLinkedInSlugKindForQuestion(question);
 
   return (
     <View className="gap-3">
@@ -372,11 +916,16 @@ function TextLikeQuestion({
         multiline={multiline}
         numberOfLines={multiline ? 5 : 1}
         onBlur={() => setIsFocused(false)}
-        onChangeText={(nextValue) => onChange(nextValue)}
+        onChangeText={(nextValue) =>
+          onChange(
+            linkedInSlugKind ? normalizeLinkedInSlug(nextValue, linkedInSlugKind) : nextValue
+          )
+        }
         onFocus={() => setIsFocused(true)}
-        placeholder={question.placeholder ?? undefined}
+        placeholder={getTextLikePlaceholder(question)}
+        prefix={linkedInSlugKind ? getLinkedInInputPrefix(linkedInSlugKind) : undefined}
         textAlignVertical={multiline ? 'top' : 'center'}
-        value={value}
+        value={linkedInSlugKind ? normalizeLinkedInSlug(value, linkedInSlugKind) : value}
         className={cn(
           FIELD_BG,
           isFocused ? 'border-[#FF9A3E]' : FIELD_BORDER,
@@ -396,7 +945,7 @@ function SelectionCard({
   onPress: () => void;
   option: OnboardingOption;
 }) {
-  const badge = getCardBadgeStyle(option);
+  const badge = getCardBadgeStyle(option, isSelected);
   const scale = useSharedValue(1);
   const glow = useSharedValue(0);
   const wasSelectedRef = React.useRef(isSelected);
@@ -456,8 +1005,8 @@ function SelectionCard({
         <View
           className="h-14 w-14 items-center justify-center rounded-[16px] border"
           style={{
-            backgroundColor: isSelected ? '#2A1C10' : badge.bg,
-            borderColor: isSelected ? '#5A3C18' : badge.border,
+            backgroundColor: isSelected && option.icon ? '#2A1C10' : badge.bg,
+            borderColor: isSelected && option.icon ? '#5A3C18' : badge.border,
             borderCurve: 'continuous',
           }}>
           <CardBadgeIcon badge={badge} />
@@ -574,7 +1123,7 @@ function MultiSelectCardQuestion({
       <View className="gap-3">
         {question.options?.map((option) => {
           const isSelected = currentValues.includes(option.value);
-          const badge = getCardBadgeStyle(option);
+          const badge = getCardBadgeStyle(option, isSelected);
 
           return (
             <Pressable
@@ -598,7 +1147,9 @@ function MultiSelectCardQuestion({
                   className="h-9 w-9 items-center justify-center rounded-[10px]"
                   style={{
                     backgroundColor: badge.bg,
+                    borderColor: badge.border,
                     borderCurve: 'continuous',
+                    borderWidth: isSelected && !option.icon ? 1 : 0,
                   }}>
                   <CardBadgeIcon badge={badge} size={18} />
                 </View>
@@ -639,13 +1190,64 @@ function MultiSelectChipQuestion({
   value,
 }: QuestionRendererProps) {
   const currentValues = getArrayValue(value);
+  const shouldRenderOptionRows = question.options?.some((option) => option.sub_label);
 
   return (
     <View className="gap-3">
       <QuestionHeader error={error} question={question} />
-      <View className="flex-row flex-wrap gap-2">
+      <View className={shouldRenderOptionRows ? 'gap-3' : 'flex-row flex-wrap gap-2'}>
         {question.options?.map((option) => {
           const isSelected = currentValues.includes(option.value);
+
+          if (shouldRenderOptionRows) {
+            const badge = getCardBadgeStyle(option, isSelected);
+            const displayBadge = {
+              ...badge,
+              iconColor: isSelected ? '#FF9A3E' : '#8F8F8F',
+            };
+
+            return (
+              <Pressable
+                key={option.id}
+                className="flex-row items-center gap-4 rounded-[18px] border px-4 py-4"
+                style={{
+                  backgroundColor: isSelected ? '#1F1712' : '#292929',
+                  borderColor: isSelected ? '#FF9A3E' : '#383838',
+                  borderCurve: 'continuous',
+                  borderWidth: isSelected ? 2 : 1,
+                }}
+                onPress={() => {
+                  if (isSelected) {
+                    onChange(currentValues.filter((item) => item !== option.value));
+                    return;
+                  }
+
+                  onChange([...currentValues, option.value]);
+                }}>
+                <View className="h-10 w-10 items-center justify-center">
+                  <CardBadgeIcon badge={displayBadge} size={22} />
+                </View>
+                <View className="flex-1 gap-1">
+                  <AppText
+                    variant="subtitle"
+                    className={cn(
+                      'text-[17px] leading-[22px]',
+                      isSelected ? 'text-[#FF9A3E]' : 'text-white'
+                    )}>
+                    {option.label}
+                  </AppText>
+                  {option.sub_label ? (
+                    <AppText className="text-[13px] leading-[18px] text-text-muted">
+                      {option.sub_label}
+                    </AppText>
+                  ) : null}
+                </View>
+                {isSelected ? (
+                  <Ionicons color="#FF9A3E" name="checkmark" size={22} />
+                ) : null}
+              </Pressable>
+            );
+          }
 
           return (
             <Pressable
@@ -672,6 +1274,419 @@ function MultiSelectChipQuestion({
             </Pressable>
           );
         })}
+      </View>
+    </View>
+  );
+}
+
+function MultiSelectDropdownQuestion({
+  error,
+  onChange,
+  question,
+  value,
+}: QuestionRendererProps) {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const [query, setQuery] = React.useState('');
+  const triggerRef = React.useRef<View | null>(null);
+  const inputRef = React.useRef<React.ComponentRef<typeof TextInput>>(null);
+  const currentValues = getArrayValue(value);
+  const maxSelections = question.validation?.max_selections ?? Infinity;
+  const atLimit = currentValues.length >= maxSelections;
+
+  const selectedLabels = React.useMemo(
+    () =>
+      currentValues
+        .map((currentValue) => getSelectedLabel(question.options, currentValue))
+        .filter(Boolean),
+    [currentValues, question.options]
+  );
+
+  const filteredOptions = React.useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+
+    if (!normalizedQuery) {
+      return question.options ?? [];
+    }
+
+    return (question.options ?? []).filter((option) => {
+      const haystack = `${option.label} ${option.group ?? ''}`.toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
+  }, [query, question.options]);
+
+  const displayLabel =
+    selectedLabels.length === 0
+      ? question.placeholder ?? 'Select options'
+      : selectedLabels.length === 1
+        ? selectedLabels[0]
+        : `${selectedLabels.length} selected`;
+
+  React.useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
+    const focusTimer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 120);
+
+    return () => clearTimeout(focusTimer);
+  }, [isOpen]);
+
+  const closeDropdown = () => {
+    setIsOpen(false);
+    setQuery('');
+    inputRef.current?.blur();
+  };
+
+  const toggle = (optionValue: string) => {
+    if (currentValues.includes(optionValue)) {
+      onChange(currentValues.filter((item) => item !== optionValue));
+      return;
+    }
+
+    if (atLimit) {
+      return;
+    }
+
+    onChange([...currentValues, optionValue]);
+  };
+
+  return (
+    <View
+      className="gap-3"
+      style={{ zIndex: isOpen ? 40 : 1, elevation: isOpen ? 12 : 0 }}>
+      <QuestionHeader error={error} question={question} />
+      <View>
+        <Pressable
+          ref={triggerRef}
+          style={{ height: 56 }}
+          className={cn(
+            'flex-row items-center justify-between rounded-[16px] border px-4',
+            isOpen ? 'border-[#FF9A3E] bg-[#2A2117]' : FIELD_CLASS
+          )}
+          onPress={() => (isOpen ? closeDropdown() : setIsOpen(true))}>
+          <View className="flex-1">
+            <AppText
+              className={cn(
+                selectedLabels.length > 0 ? 'text-white' : 'text-text-soft',
+                isOpen && 'text-[#FF9A3E]'
+              )}
+              numberOfLines={1}>
+              {displayLabel}
+            </AppText>
+          </View>
+          <View className="ml-3 flex-row items-center gap-2">
+            {selectedLabels.length > 1 ? (
+              <View
+                className="min-w-6 items-center rounded-full px-2 py-0.5"
+                style={{ backgroundColor: '#FF9A3E' }}>
+                <AppText
+                  variant="label"
+                  className="text-[10px]"
+                  style={{ color: '#1A1208', fontVariant: ['tabular-nums'] }}>
+                  {selectedLabels.length}
+                </AppText>
+              </View>
+            ) : null}
+            <AppText
+              variant="label"
+              className="text-[10px]"
+              style={{ color: isOpen ? '#FF9A3E' : '#98A2B3' }}>
+              {isOpen ? '▲' : '▼'}
+            </AppText>
+          </View>
+        </Pressable>
+
+        <DropdownOverlay
+          anchorRef={triggerRef}
+          header={
+            <View
+              className="mb-1 flex-row items-center gap-2 rounded-[14px] border px-3"
+              style={{
+                backgroundColor: '#292929',
+                borderColor: query ? '#FF9A3E' : '#383838',
+                height: 52,
+              }}>
+              <Ionicons color={query ? '#FF9A3E' : '#98A2B3'} name="search" size={18} />
+              <TextInput
+                ref={inputRef}
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                onChangeText={setQuery}
+                placeholder={question.placeholder ?? 'Search'}
+                placeholderTextColor="#667085"
+                value={query}
+                className="flex-1 font-body text-[15px] text-white"
+                style={SINGLE_LINE_TEXT_INPUT_STYLE}
+              />
+              {query ? (
+                <Pressable onPress={() => setQuery('')} hitSlop={8}>
+                  <Ionicons color="#98A2B3" name="close-circle" size={18} />
+                </Pressable>
+              ) : null}
+            </View>
+          }
+          maxHeight={460}
+          onClose={closeDropdown}
+          visible={isOpen}>
+          {filteredOptions.map((option) => {
+            const isSelected = currentValues.includes(option.value);
+            const isDisabled = !isSelected && atLimit;
+
+            return (
+              <Pressable
+                key={option.id}
+                disabled={isDisabled}
+                className={cn(
+                  'flex-row items-center gap-3 rounded-[12px] px-3 py-3',
+                  isSelected ? 'bg-[#2A2117]' : 'bg-transparent',
+                  isDisabled && 'opacity-40'
+                )}
+                onPress={() => toggle(option.value)}>
+                <View
+                  className={cn(
+                    'h-5 w-5 items-center justify-center rounded-[6px] border-2',
+                    isSelected
+                      ? 'border-[#FF9A3E] bg-[#FF9A3E]'
+                      : 'border-[#5A6074] bg-transparent'
+                  )}>
+                  {isSelected ? (
+                    <Ionicons color="#1A1208" name="checkmark" size={12} />
+                  ) : null}
+                </View>
+                <View className="flex-1 gap-1">
+                  <AppText
+                    variant="bodyStrong"
+                    className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
+                    {option.label}
+                  </AppText>
+                  {option.sub_label ? (
+                    <AppText tone="muted">{option.sub_label}</AppText>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
+          {filteredOptions.length === 0 ? (
+            <View className="px-3 py-4">
+              <AppText tone="muted">No results</AppText>
+            </View>
+          ) : null}
+        </DropdownOverlay>
+      </View>
+    </View>
+  );
+}
+
+function SearchableMultiSelectDropdownQuestion({
+  error,
+  onChange,
+  question,
+  value,
+}: QuestionRendererProps) {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const [query, setQuery] = React.useState('');
+  const triggerRef = React.useRef<View | null>(null);
+  const inputRef = React.useRef<React.ComponentRef<typeof TextInput>>(null);
+  const currentValues = getArrayValue(value);
+  const maxSelections = question.validation?.max_selections ?? Infinity;
+  const atLimit = currentValues.length >= maxSelections;
+
+  const selectedLabels = React.useMemo(
+    () =>
+      currentValues
+        .map((currentValue) => getSelectedLabel(question.options, currentValue))
+        .filter(Boolean),
+    [currentValues, question.options]
+  );
+
+  const filteredOptions = React.useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+
+    if (!normalizedQuery) {
+      return question.options ?? [];
+    }
+
+    return (question.options ?? []).filter((option) => {
+      const haystack = `${option.label} ${option.group ?? ''}`.toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
+  }, [query, question.options]);
+
+  const displayLabel =
+    selectedLabels.length === 0
+      ? question.placeholder ?? 'Select options'
+      : selectedLabels.length === 1
+        ? selectedLabels[0]
+        : `${selectedLabels.length} selected`;
+
+  React.useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
+    const focusTimer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 120);
+
+    return () => clearTimeout(focusTimer);
+  }, [isOpen]);
+
+  const openDropdown = () => {
+    setIsOpen(true);
+  };
+
+  const closeDropdown = () => {
+    setIsOpen(false);
+    setQuery('');
+    inputRef.current?.blur();
+  };
+
+  const toggle = (optionValue: string) => {
+    if (currentValues.includes(optionValue)) {
+      onChange(currentValues.filter((item) => item !== optionValue));
+      return;
+    }
+
+    if (atLimit) {
+      return;
+    }
+
+    onChange([...currentValues, optionValue]);
+  };
+
+  return (
+    <View
+      className="gap-3"
+      style={{ zIndex: isOpen ? 40 : 1, elevation: isOpen ? 12 : 0 }}>
+      <QuestionHeader error={error} question={question} />
+      <View>
+        <Pressable
+          ref={triggerRef}
+          style={{ height: 56 }}
+          className={cn(
+            'flex-row items-center justify-between rounded-[16px] border px-4',
+            isOpen ? 'border-[#FF9A3E] bg-[#2A2117]' : FIELD_CLASS
+          )}
+          onPress={() => (isOpen ? closeDropdown() : openDropdown())}>
+          <View className="flex-1">
+            <AppText
+              className={cn(
+                selectedLabels.length > 0 ? 'text-white' : 'text-text-soft',
+                isOpen && 'text-[#FF9A3E]'
+              )}
+              numberOfLines={1}>
+              {displayLabel}
+            </AppText>
+          </View>
+          <View className="ml-3 flex-row items-center gap-2">
+            {selectedLabels.length > 1 ? (
+              <View
+                className="min-w-6 items-center rounded-full px-2 py-0.5"
+                style={{ backgroundColor: '#FF9A3E' }}>
+                <AppText
+                  variant="label"
+                  className="text-[10px]"
+                  style={{ color: '#1A1208', fontVariant: ['tabular-nums'] }}>
+                  {selectedLabels.length}
+                </AppText>
+              </View>
+            ) : null}
+            <AppText
+              variant="label"
+              className="text-[10px]"
+              style={{ color: isOpen ? '#FF9A3E' : '#98A2B3' }}>
+              {isOpen ? '▲' : '▼'}
+            </AppText>
+          </View>
+        </Pressable>
+
+        <DropdownOverlay
+          anchorRef={triggerRef}
+          header={
+            <View
+              className="mb-1 flex-row items-center gap-2 rounded-[14px] border px-3"
+              style={{
+                backgroundColor: '#292929',
+                borderColor: query ? '#FF9A3E' : '#383838',
+                height: 52,
+              }}>
+              <Ionicons color={query ? '#FF9A3E' : '#98A2B3'} name="search" size={18} />
+              <TextInput
+                ref={inputRef}
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                onChangeText={setQuery}
+                placeholder={question.placeholder ?? 'Search'}
+                placeholderTextColor="#667085"
+                value={query}
+                className="flex-1 font-body text-[15px] text-white"
+                style={SINGLE_LINE_TEXT_INPUT_STYLE}
+              />
+              {query ? (
+                <Pressable onPress={() => setQuery('')} hitSlop={8}>
+                  <Ionicons color="#98A2B3" name="close-circle" size={18} />
+                </Pressable>
+              ) : null}
+            </View>
+          }
+          maxHeight={460}
+          onClose={closeDropdown}
+          visible={isOpen}>
+          {groupOptions(filteredOptions).map(([groupName, options]) => (
+            <View key={groupName} className="gap-1 pb-2">
+              <AppText tone="muted" variant="label" className="px-3 pt-2 pb-1">
+                {groupName}
+              </AppText>
+              {options.map((option) => {
+                const isSelected = currentValues.includes(option.value);
+                const isDisabled = !isSelected && atLimit;
+
+                return (
+                  <Pressable
+                    key={option.id}
+                    disabled={isDisabled}
+                    className={cn(
+                      'flex-row items-center gap-3 rounded-[12px] px-3 py-3',
+                      isSelected ? 'bg-[#2A2117]' : 'bg-transparent',
+                      isDisabled && 'opacity-40'
+                    )}
+                    onPress={() => toggle(option.value)}>
+                    <View
+                      className={cn(
+                        'h-5 w-5 items-center justify-center rounded-[6px] border-2',
+                        isSelected
+                          ? 'border-[#FF9A3E] bg-[#FF9A3E]'
+                          : 'border-[#5A6074] bg-transparent'
+                      )}>
+                      {isSelected ? (
+                        <Ionicons color="#1A1208" name="checkmark" size={12} />
+                      ) : null}
+                    </View>
+                    <View className="flex-1 gap-1">
+                      <AppText
+                        variant="bodyStrong"
+                        className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
+                        {option.label}
+                      </AppText>
+                      {option.sub_label ? (
+                        <AppText tone="muted">{option.sub_label}</AppText>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
+          {filteredOptions.length === 0 ? (
+            <View className="px-3 py-4">
+              <AppText tone="muted">No results</AppText>
+            </View>
+          ) : null}
+        </DropdownOverlay>
       </View>
     </View>
   );
@@ -732,7 +1747,15 @@ function DropdownQuestion({
   value,
 }: QuestionRendererProps) {
   const [isOpen, setIsOpen] = React.useState(false);
+  const triggerRef = React.useRef<View | null>(null);
   const currentValue = getStringValue(value);
+  const renderableOptions = React.useMemo(
+    () => question.options?.map((option) => getRenderableDropdownOption(question, option)) ?? [],
+    [question]
+  );
+  const currentOption = currentValue
+    ? renderableOptions.find((option) => option.value === currentValue)
+    : undefined;
   const currentLabel = currentValue
     ? getSelectedLabel(question.options, currentValue)
     : question.placeholder ?? 'Select one';
@@ -744,146 +1767,25 @@ function DropdownQuestion({
       <QuestionHeader error={error} question={question} />
       <View>
         <Pressable
+          ref={triggerRef}
           style={{ height: 56 }}
           className={cn(
             'flex-row items-center justify-between rounded-[16px] border px-4',
             isOpen ? 'border-[#FF9A3E] bg-[#2A2117]' : FIELD_CLASS
           )}
           onPress={() => setIsOpen((currentState) => !currentState)}>
-          <AppText
-            className={cn(
-              currentValue ? 'text-white' : 'text-text-soft',
-              isOpen && 'text-[#FF9A3E]'
-            )}>
-            {currentLabel}
-          </AppText>
-          <AppText
-            variant="label"
-            className="text-[10px]"
-            style={{ color: isOpen ? '#FF9A3E' : '#98A2B3' }}>
-            {isOpen ? '▲' : '▼'}
-          </AppText>
-        </Pressable>
-
-        {isOpen ? (
-          <View
-            className="absolute left-0 right-0"
-            style={{ top: 64, zIndex: 40, elevation: 12 }}>
-            <AppCard className="p-1" style={{ maxHeight: 280 }}>
-              <ScrollView
-                nestedScrollEnabled
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator>
-                {question.options?.map((option) => {
-                  const isSelected = currentValue === option.value;
-
-                  return (
-                    <Pressable
-                      key={option.id}
-                      className={cn(
-                        'rounded-[12px] px-3 py-3',
-                        isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
-                      )}
-                      onPress={() => {
-                        onChange(option.value);
-                        setIsOpen(false);
-                      }}>
-                      <AppText
-                        variant="bodyStrong"
-                        className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
-                        {option.label}
-                      </AppText>
-                      {option.sub_label ? (
-                        <AppText tone="muted">{option.sub_label}</AppText>
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </AppCard>
-          </View>
-        ) : null}
-      </View>
-    </View>
-  );
-}
-
-function SearchableDropdownQuestion({
-  error,
-  onChange,
-  question,
-  value,
-}: QuestionRendererProps) {
-  const [isOpen, setIsOpen] = React.useState(false);
-  const [query, setQuery] = React.useState('');
-  const inputRef = React.useRef<React.ComponentRef<typeof TextInput>>(null);
-  const currentValue = getStringValue(value);
-  const currentLabel = currentValue
-    ? getSelectedLabel(question.options, currentValue)
-    : '';
-
-  const filteredOptions = React.useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-
-    if (!normalizedQuery) {
-      return question.options ?? [];
-    }
-
-    return (question.options ?? []).filter((option) => {
-      const haystack = `${option.label} ${option.group ?? ''}`.toLowerCase();
-      return haystack.includes(normalizedQuery);
-    });
-  }, [query, question.options]);
-
-  const openDropdown = () => {
-    setIsOpen(true);
-    setQuery('');
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-  };
-
-  const closeDropdown = () => {
-    setIsOpen(false);
-    setQuery('');
-    inputRef.current?.blur();
-  };
-
-  return (
-    <View
-      className="gap-3"
-      style={{ zIndex: isOpen ? 40 : 1, elevation: isOpen ? 12 : 0 }}>
-      <QuestionHeader error={error} question={question} />
-      <View>
-        <Pressable
-          onPress={() => (isOpen ? closeDropdown() : openDropdown())}
-          style={{ height: 56 }}
-          className={cn(
-            'flex-row items-center justify-between rounded-[16px] border px-4',
-            isOpen ? 'border-[#FF9A3E] bg-[#2A2117]' : FIELD_CLASS
-          )}>
-          <View className="flex-1">
-            {isOpen ? (
-              <TextInput
-                ref={inputRef}
-                autoCapitalize="words"
-                autoCorrect={false}
-                onChangeText={setQuery}
-                placeholder={question.placeholder ?? 'Search'}
-                placeholderTextColor="#667085"
-                value={query}
-                className="font-body text-[15px] text-white"
-                style={{ paddingVertical: 0 }}
-              />
-            ) : (
-              <AppText
-                className={cn(
-                  currentLabel ? 'text-white' : 'text-text-soft'
-                )}
-                numberOfLines={1}>
-                {currentLabel || question.placeholder || 'Select one'}
-              </AppText>
-            )}
+          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            {currentOption ? (
+              <InlineOptionIcon isSelected={isOpen} option={currentOption} />
+            ) : null}
+            <AppText
+              numberOfLines={1}
+              className={cn(
+                currentValue ? 'text-white' : 'text-text-soft',
+                isOpen && 'text-[#FF9A3E]'
+              )}>
+              {currentLabel}
+            </AppText>
           </View>
           <AppText
             variant="label"
@@ -893,53 +1795,443 @@ function SearchableDropdownQuestion({
           </AppText>
         </Pressable>
 
-        {isOpen ? (
-          <View
-            className="absolute left-0 right-0"
-            style={{ top: 64, zIndex: 40, elevation: 12 }}>
-            <AppCard className="p-1" style={{ maxHeight: 320 }}>
-              <ScrollView
-                nestedScrollEnabled
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator>
-                {groupOptions(filteredOptions).map(([groupName, options]) => (
-                  <View key={groupName} className="gap-1 pb-2">
-                    <AppText tone="muted" variant="label" className="px-3 pt-2 pb-1">
-                      {groupName}
-                    </AppText>
-                    {options.map((option) => {
-                      const isSelected = currentValue === option.value;
+        <DropdownOverlay
+          anchorRef={triggerRef}
+          maxHeight={200}
+          onClose={() => setIsOpen(false)}
+          visible={isOpen}>
+          {renderableOptions.map((option) => {
+            const isSelected = currentValue === option.value;
 
-                      return (
-                        <Pressable
-                          key={option.id}
-                          className={cn(
-                            'rounded-[12px] px-3 py-3',
-                            isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
-                          )}
-                          onPress={() => {
-                            onChange(option.value);
-                            closeDropdown();
-                          }}>
-                          <AppText
-                            variant="bodyStrong"
-                            className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
-                            {option.label}
-                          </AppText>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ))}
-                {filteredOptions.length === 0 ? (
-                  <View className="px-3 py-4">
-                    <AppText tone="muted">No results</AppText>
-                  </View>
-                ) : null}
-              </ScrollView>
-            </AppCard>
+            return (
+              <Pressable
+                key={option.id}
+                className={cn(
+                  'flex-row items-center gap-3 rounded-[12px] px-3 py-3',
+                  isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
+                )}
+                onPress={() => {
+                  onChange(option.value);
+                  setIsOpen(false);
+                }}>
+                <InlineOptionIcon isSelected={isSelected} option={option} />
+                <View className="flex-1 gap-1">
+                  <AppText
+                    variant="bodyStrong"
+                    className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
+                    {option.label}
+                  </AppText>
+                  {option.sub_label ? (
+                    <AppText tone="muted">{option.sub_label}</AppText>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
+        </DropdownOverlay>
+      </View>
+    </View>
+  );
+}
+
+function SearchableDropdownEmptyState({ query }: { query: string }) {
+  return (
+    <View className="px-3 py-4">
+      <AppText tone="muted">{query ? 'No results' : 'No options available'}</AppText>
+    </View>
+  );
+}
+
+function SearchableDropdownPromptState() {
+  return (
+    <View className="px-3 py-4">
+      <AppText tone="muted">
+        Type at least {SEARCHABLE_DROPDOWN_MIN_QUERY_LENGTH} characters to search.
+      </AppText>
+    </View>
+  );
+}
+
+function SearchableDropdownLoadingState() {
+  return (
+    <View className="flex-row items-center gap-2 px-3 py-4">
+      <ActivityIndicator color="#FF9A3E" size="small" />
+      <AppText tone="muted">Searching...</AppText>
+    </View>
+  );
+}
+
+function SearchableDropdownErrorState({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <View className="gap-3 px-3 py-4">
+      <AppText tone="danger">{message}</AppText>
+      <Pressable
+        className="self-start rounded-full px-3 py-2"
+        style={{ backgroundColor: '#FF9A3E' }}
+        onPress={onRetry}>
+        <AppText variant="label" className="text-[#1A1208]">
+          Try again
+        </AppText>
+      </Pressable>
+    </View>
+  );
+}
+
+function SearchableDropdownMoreResults() {
+  return (
+    <View className="px-3 py-3">
+      <AppText tone="muted">More results available</AppText>
+    </View>
+  );
+}
+
+function SearchableDropdownQuestion({
+  error,
+  locale = 'en',
+  onChange,
+  preferLocalOptionSearch = false,
+  question,
+  value,
+}: QuestionRendererProps) {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const triggerRef = React.useRef<View | null>(null);
+  const [query, setQuery] = React.useState('');
+  const [isSearching, setIsSearching] = React.useState(false);
+  const [knownOptions, setKnownOptions] = React.useState<OnboardingOption[]>(
+    () => question.options ?? []
+  );
+  const [retryCount, setRetryCount] = React.useState(0);
+  const [searchError, setSearchError] = React.useState<string | null>(null);
+  const [searchOptions, setSearchOptions] = React.useState<OnboardingOption[]>([]);
+  const inputRef = React.useRef<React.ComponentRef<typeof TextInput>>(null);
+  const searchRequestIdRef = React.useRef(0);
+  const currentValue = getStringValue(value);
+  const normalizedQuery = query.trim();
+  const currentLabel = currentValue
+    ? getSelectedLabel(knownOptions, currentValue)
+    : '';
+  const hasMinimumQuery = normalizedQuery.length >= SEARCHABLE_DROPDOWN_MIN_QUERY_LENGTH;
+  const shouldRenderResults = isOpen && hasMinimumQuery;
+  const visibleOptions = React.useMemo(() => {
+    if (!shouldRenderResults) {
+      return [];
+    }
+
+    return searchOptions.slice(0, SEARCHABLE_DROPDOWN_MAX_RENDERED_OPTIONS);
+  }, [searchOptions, shouldRenderResults]);
+  const groupedOptionItems = React.useMemo(
+    () => flattenGroupedOptions(visibleOptions),
+    [visibleOptions]
+  );
+  const hasMoreResults =
+    shouldRenderResults && searchOptions.length > visibleOptions.length;
+
+  React.useEffect(() => {
+    setKnownOptions(question.options ?? []);
+    setSearchOptions([]);
+    setSearchError(null);
+    setRetryCount(0);
+  }, [question.id, question.options]);
+
+  React.useEffect(() => {
+    searchRequestIdRef.current += 1;
+    const requestId = searchRequestIdRef.current;
+
+    if (!isOpen || normalizedQuery.length < SEARCHABLE_DROPDOWN_MIN_QUERY_LENGTH) {
+      setIsSearching(false);
+      setSearchError(null);
+      setSearchOptions([]);
+      return;
+    }
+
+    const abortController = new AbortController();
+    setIsSearching(true);
+    setSearchError(null);
+    setSearchOptions([]);
+
+    if (preferLocalOptionSearch) {
+      const normalizedLocalQuery = normalizedQuery.toLowerCase();
+      const nextOptions = (question.options ?? []).filter((option) => {
+        const haystack = `${option.label} ${option.group ?? ''} ${option.sub_label ?? ''}`.toLowerCase();
+
+        return haystack.includes(normalizedLocalQuery);
+      });
+
+      setSearchOptions(nextOptions);
+      setKnownOptions((currentOptions) => mergeOptionsByValue(currentOptions, nextOptions));
+      setIsSearching(false);
+      return;
+    }
+
+    const debounceTimer = setTimeout(() => {
+      searchOnboardingOptions({
+        locale,
+        query: normalizedQuery,
+        questionId: question.id,
+        signal: abortController.signal,
+      })
+        .then((response) => {
+          if (searchRequestIdRef.current !== requestId) {
+            return;
+          }
+
+          const nextOptions = response.options ?? [];
+          setSearchOptions(nextOptions);
+          setKnownOptions((currentOptions) => mergeOptionsByValue(currentOptions, nextOptions));
+        })
+        .catch((searchErrorValue: unknown) => {
+          if (
+            searchRequestIdRef.current !== requestId ||
+            abortController.signal.aborted
+          ) {
+            return;
+          }
+
+          setSearchOptions([]);
+          setSearchError(
+            searchErrorValue instanceof Error
+              ? searchErrorValue.message
+              : 'Unable to search options right now.'
+          );
+        })
+        .finally(() => {
+          if (searchRequestIdRef.current === requestId) {
+            setIsSearching(false);
+          }
+        });
+    }, SEARCHABLE_DROPDOWN_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(debounceTimer);
+      abortController.abort();
+    };
+  }, [isOpen, locale, normalizedQuery, preferLocalOptionSearch, question.id, question.options, retryCount]);
+
+  React.useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
+    const focusTimer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 120);
+
+    return () => clearTimeout(focusTimer);
+  }, [isOpen]);
+
+  const openDropdown = () => {
+    setIsOpen(true);
+    setQuery('');
+  };
+
+  const closeDropdown = () => {
+    setIsOpen(false);
+    setQuery('');
+    inputRef.current?.blur();
+  };
+
+  const retrySearch = () => {
+    setRetryCount((currentRetryCount) => currentRetryCount + 1);
+  };
+
+  const selectOption = (option: OnboardingOption) => {
+    setKnownOptions((currentOptions) => mergeOptionsByValue(currentOptions, [option]));
+    onChange(option.value);
+    closeDropdown();
+  };
+
+  const renderStatusState = () => {
+    if (!hasMinimumQuery) {
+      return <SearchableDropdownPromptState />;
+    }
+
+    if (isSearching) {
+      return <SearchableDropdownLoadingState />;
+    }
+
+    if (searchError) {
+      return (
+        <SearchableDropdownErrorState
+          message={searchError}
+          onRetry={retrySearch}
+        />
+      );
+    }
+
+    return <SearchableDropdownEmptyState query={query} />;
+  };
+
+  const shouldShowStatusState = !shouldRenderResults || isSearching || Boolean(searchError);
+
+  const renderVirtualizedResults = (listMaxHeight: number) => {
+    if (shouldShowStatusState) {
+      return renderStatusState();
+    }
+
+    return (
+      <FlatList
+        data={groupedOptionItems}
+        extraData={currentValue}
+        initialNumToRender={18}
+        keyboardShouldPersistTaps="handled"
+        keyExtractor={(item) => item.id}
+        maxToRenderPerBatch={18}
+        nestedScrollEnabled
+        removeClippedSubviews={Platform.OS === 'android'}
+        showsVerticalScrollIndicator
+        style={{ maxHeight: listMaxHeight }}
+        updateCellsBatchingPeriod={24}
+        windowSize={7}
+        ListEmptyComponent={renderStatusState()}
+        ListFooterComponent={hasMoreResults ? <SearchableDropdownMoreResults /> : null}
+        renderItem={({ item }) => {
+          if (item.type === 'group') {
+            return (
+              <AppText tone="muted" variant="label" className="px-3 pt-2 pb-1">
+                {item.label}
+              </AppText>
+            );
+          }
+
+          const option = item.option;
+          const isSelected = currentValue === option.value;
+
+          return (
+            <Pressable
+              key={option.id}
+              className={cn(
+                'rounded-[12px] px-3 py-3',
+                isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
+              )}
+              onPress={() => {
+                selectOption(option);
+              }}>
+              <AppText
+                variant="bodyStrong"
+                className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
+                {option.label}
+              </AppText>
+            </Pressable>
+          );
+        }}
+      />
+    );
+  };
+
+  return (
+    <View
+      className="gap-3"
+      style={{ zIndex: isOpen ? 40 : 1, elevation: isOpen ? 12 : 0 }}>
+      <QuestionHeader error={error} question={question} />
+      <View>
+        <Pressable
+          ref={triggerRef}
+          onPress={() => (isOpen ? closeDropdown() : openDropdown())}
+          style={{ height: 56 }}
+          className={cn(
+            'flex-row items-center justify-between rounded-[16px] border px-4',
+            isOpen ? 'border-[#FF9A3E] bg-[#2A2117]' : FIELD_CLASS
+          )}>
+          <View className="flex-1">
+            <AppText
+              className={cn(
+                currentLabel ? 'text-white' : 'text-text-soft',
+                isOpen && 'text-[#FF9A3E]'
+              )}
+              numberOfLines={1}>
+              {currentLabel || question.placeholder || 'Select one'}
+            </AppText>
           </View>
-        ) : null}
+          <AppText
+            variant="label"
+            className="ml-2 text-[10px]"
+            style={{ color: isOpen ? '#FF9A3E' : '#98A2B3' }}>
+            {isOpen ? '▲' : '▼'}
+          </AppText>
+        </Pressable>
+
+        <DropdownOverlay
+          anchorRef={triggerRef}
+          header={
+            <View
+              className="mb-1 flex-row items-center gap-2 rounded-[14px] border px-3"
+              style={{
+                backgroundColor: '#292929',
+                borderColor: query ? '#FF9A3E' : '#383838',
+                height: 52,
+              }}>
+              <Ionicons color={query ? '#FF9A3E' : '#98A2B3'} name="search" size={18} />
+              <TextInput
+                ref={inputRef}
+                autoFocus
+                autoCapitalize="words"
+                autoCorrect={false}
+                onChangeText={setQuery}
+                placeholder={question.placeholder ?? 'Search'}
+                placeholderTextColor="#667085"
+                value={query}
+                className="flex-1 font-body text-[15px] text-white"
+                style={SINGLE_LINE_TEXT_INPUT_STYLE}
+              />
+              {query ? (
+                <Pressable onPress={() => setQuery('')} hitSlop={8}>
+                  <Ionicons color="#98A2B3" name="close-circle" size={18} />
+                </Pressable>
+              ) : null}
+            </View>
+          }
+          maxHeight={460}
+          onClose={closeDropdown}
+          visible={isOpen}
+          renderContent={
+            Platform.OS === 'android'
+              ? undefined
+              : ({ maxHeight: listMaxHeight }) => renderVirtualizedResults(listMaxHeight)
+          }
+        >
+          {shouldShowStatusState ? (
+            renderStatusState()
+          ) : (
+            <>
+              {groupOptions(visibleOptions).map(([groupName, options]) => (
+                <View key={groupName} className="gap-1 pb-2">
+                  <AppText tone="muted" variant="label" className="px-3 pt-2 pb-1">
+                    {groupName}
+                  </AppText>
+                  {options.map((option) => {
+                    const isSelected = currentValue === option.value;
+
+                    return (
+                      <Pressable
+                        key={option.id}
+                        className={cn(
+                          'rounded-[12px] px-3 py-3',
+                          isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
+                        )}
+                        onPress={() => {
+                          selectOption(option);
+                        }}>
+                        <AppText
+                          variant="bodyStrong"
+                          className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
+                          {option.label}
+                        </AppText>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+              {visibleOptions.length === 0 ? <SearchableDropdownEmptyState query={query} /> : null}
+              {hasMoreResults ? <SearchableDropdownMoreResults /> : null}
+            </>
+          )}
+        </DropdownOverlay>
       </View>
     </View>
   );
@@ -1010,7 +2302,7 @@ function SearchableMultiSelectQuestion({
           placeholderTextColor="#667085"
           value={query}
           className="flex-1 font-body text-[15px] text-white"
-          style={{ paddingVertical: 0 }}
+          style={SINGLE_LINE_TEXT_INPUT_STYLE}
         />
         {query ? (
           <Pressable onPress={() => setQuery('')} hitSlop={8}>
@@ -1087,6 +2379,137 @@ function SearchableMultiSelectQuestion({
   );
 }
 
+function InlineSearchableCheckboxMultiSelectQuestion({
+  error,
+  onChange,
+  question,
+  value,
+}: QuestionRendererProps) {
+  const currentValues = getArrayValue(value);
+  const [query, setQuery] = React.useState('');
+  const maxSelections = question.validation?.max_selections ?? Infinity;
+  const atLimit = currentValues.length >= maxSelections;
+
+  const filteredOptions = React.useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+
+    if (!normalizedQuery) {
+      return question.options ?? [];
+    }
+
+    return (question.options ?? []).filter((option) => {
+      const haystack = `${option.label} ${option.group ?? ''}`.toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
+  }, [query, question.options]);
+
+  const toggle = (optionValue: string) => {
+    if (currentValues.includes(optionValue)) {
+      onChange(currentValues.filter((item) => item !== optionValue));
+      return;
+    }
+
+    if (atLimit) {
+      return;
+    }
+
+    onChange([...currentValues, optionValue]);
+  };
+
+  return (
+    <View className="gap-5">
+      <QuestionHeader error={error} question={question} />
+      <View
+        className={cn(
+          'flex-row items-center gap-3 rounded-full border px-5',
+          query ? 'border-[#FF9A3E] bg-[#292929]' : FIELD_CLASS
+        )}
+        style={{ height: 64 }}>
+        <Ionicons color={query ? '#FF9A3E' : '#98A2B3'} name="search" size={22} />
+        <TextInput
+          autoCapitalize="none"
+          autoCorrect={false}
+          onChangeText={setQuery}
+          placeholder={question.placeholder ?? 'Search'}
+          placeholderTextColor="#8A8F99"
+          value={query}
+          className="flex-1 font-body text-[16px] text-white"
+          style={SINGLE_LINE_TEXT_INPUT_STYLE}
+        />
+        {query ? (
+          <Pressable onPress={() => setQuery('')} hitSlop={10}>
+            <Ionicons color="#98A2B3" name="close-circle" size={20} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+        style={{ maxHeight: 520 }}>
+        {groupOptions(filteredOptions).map(([groupName, options]) => (
+          <View key={groupName} className="pb-5">
+            <AppText className="pb-5 text-[15px] leading-[20px] text-text-muted">
+              {groupName}
+            </AppText>
+            <View className="gap-1">
+              {options.map((option) => {
+                const isSelected = currentValues.includes(option.value);
+                const isDisabled = !isSelected && atLimit;
+
+                return (
+                  <Pressable
+                    key={option.id}
+                    disabled={isDisabled}
+                    onPress={() => toggle(option.value)}
+                    className={cn(
+                      'min-h-[58px] flex-row items-center gap-4 py-2',
+                      isDisabled && 'opacity-40'
+                    )}>
+                    <View className="flex-1 gap-1">
+                      <AppText
+                        className={cn(
+                          'text-[16px] leading-[22px]',
+                          isSelected ? 'text-[#FF9A3E]' : 'text-white'
+                        )}>
+                        {option.label}
+                      </AppText>
+                      {option.sub_label ? (
+                        <AppText className="text-[13px] leading-[18px] text-text-muted">
+                          {option.sub_label}
+                        </AppText>
+                      ) : null}
+                    </View>
+                    <View
+                      className={cn(
+                        'h-7 w-7 items-center justify-center rounded-[7px] border-2',
+                        isSelected
+                          ? 'border-[#FF9A3E] bg-[#FF9A3E]'
+                          : 'border-[#5A6074] bg-transparent'
+                      )}>
+                      {isSelected ? (
+                        <Ionicons color="#1A1208" name="checkmark" size={17} />
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ))}
+        {filteredOptions.length === 0 ? (
+          <View className="px-4 py-8">
+            <AppText tone="muted" align="center">
+              {query ? `No results for "${query}"` : 'No options available'}
+            </AppText>
+          </View>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}
+
 function SearchableSingleSelectQuestion({
   error,
   onChange,
@@ -1127,7 +2550,7 @@ function SearchableSingleSelectQuestion({
           placeholderTextColor="#667085"
           value={query}
           className="flex-1 font-body text-[15px] text-white"
-          style={{ paddingVertical: 0 }}
+          style={SINGLE_LINE_TEXT_INPUT_STYLE}
         />
         {query ? (
           <Pressable onPress={() => setQuery('')} hitSlop={8}>
@@ -1312,22 +2735,27 @@ function DateDropdown({
   options,
   placeholder,
   selectedValue,
+  minDropdownWidth,
 }: {
   displayValue: string;
   isOpen: boolean;
   label: string;
+  minDropdownWidth?: number;
   onSelect: (value: string) => void;
   onToggle: () => void;
   options: { label: string; value: string }[];
   placeholder: string;
   selectedValue: string;
 }) {
+  const triggerRef = React.useRef<View | null>(null);
+
   return (
     <View className="flex-1 gap-2" style={{ zIndex: isOpen ? 30 : 1 }}>
       <AppText tone="muted" variant="label" className="text-[10px]">
         {label}
       </AppText>
       <Pressable
+        ref={triggerRef}
         onPress={onToggle}
         style={{ height: 56 }}
         className={cn(
@@ -1349,42 +2777,36 @@ function DateDropdown({
         </AppText>
       </Pressable>
 
-      {isOpen ? (
-        <View
-          className="absolute left-0 right-0"
-          style={{
-            top: 84,
-            zIndex: 30,
-            elevation: 12,
-          }}>
-          <AppCard className="p-1" style={{ maxHeight: 240 }}>
-            <ScrollView
-              nestedScrollEnabled
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator>
-              {options.map((option) => {
-                const isSelected = option.value === selectedValue;
+      <DropdownOverlay
+        anchorRef={triggerRef}
+        inlineOnAndroid={false}
+        maxHeight={320}
+        minWidth={minDropdownWidth}
+        onClose={onToggle}
+        verticalOffset={Platform.OS === 'android' ? 18 : 0}
+        visible={isOpen}>
+        {options.map((option) => {
+          const isSelected = option.value === selectedValue;
 
-                return (
-                  <Pressable
-                    key={option.value}
-                    className={cn(
-                      'rounded-[12px] px-3 py-3',
-                      isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
-                    )}
-                    onPress={() => onSelect(option.value)}>
-                    <AppText
-                      variant="bodyStrong"
-                      className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}>
-                      {option.label}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </AppCard>
-        </View>
-      ) : null}
+          return (
+            <Pressable
+              key={option.value}
+              className={cn(
+                'rounded-[12px] px-3 py-3',
+                isSelected ? 'bg-[#2A2117]' : 'bg-transparent'
+              )}
+              onPress={() => onSelect(option.value)}>
+              <AppText
+                variant="bodyStrong"
+                className={cn(isSelected ? 'text-[#FF9A3E]' : 'text-white')}
+                numberOfLines={1}
+                adjustsFontSizeToFit>
+                {option.label}
+              </AppText>
+            </Pressable>
+          );
+        })}
+      </DropdownOverlay>
     </View>
   );
 }
@@ -1502,8 +2924,9 @@ function DateSelectQuestion({
           onSelect={(nextValue) => updatePart('month', nextValue)}
           onToggle={() => togglePart('month')}
           options={monthOptions}
-          placeholder="MMM"
+          placeholder="MM"
           selectedValue={parts.month}
+          minDropdownWidth={148}
         />
         <DateDropdown
           displayValue={parts.year}
@@ -1647,8 +3070,11 @@ function CurrencyAmountQuestion({
 
 export function QuestionRenderer({
   error,
+  hideSearchableDropdownResultsUntilQuery,
+  locale,
   onChange,
   question,
+  variant = 'default',
   value,
 }: QuestionRendererProps) {
   switch (question.type) {
@@ -1756,6 +3182,28 @@ export function QuestionRenderer({
         />
       );
     case 'multi_select_chip':
+      if (variant === 'inline_searchable_checkbox_multi_select') {
+        return (
+          <InlineSearchableCheckboxMultiSelectQuestion
+            error={error}
+            onChange={onChange}
+            question={question}
+            value={value}
+          />
+        );
+      }
+
+      if (variant === 'dropdown_multi_select') {
+        return (
+          <MultiSelectDropdownQuestion
+            error={error}
+            onChange={onChange}
+            question={question}
+            value={value}
+          />
+        );
+      }
+
       return (
         <MultiSelectChipQuestion
           error={error}
@@ -1765,6 +3213,28 @@ export function QuestionRenderer({
         />
       );
     case 'searchable_multi_select':
+      if (variant === 'inline_searchable_checkbox_multi_select') {
+        return (
+          <InlineSearchableCheckboxMultiSelectQuestion
+            error={error}
+            onChange={onChange}
+            question={question}
+            value={value}
+          />
+        );
+      }
+
+      if (variant === 'dropdown_multi_select') {
+        return (
+          <SearchableMultiSelectDropdownQuestion
+            error={error}
+            onChange={onChange}
+            question={question}
+            value={value}
+          />
+        );
+      }
+
       return (
         <SearchableMultiSelectQuestion
           error={error}
@@ -1795,6 +3265,10 @@ export function QuestionRenderer({
       return (
         <SearchableDropdownQuestion
           error={error}
+          hideSearchableDropdownResultsUntilQuery={
+            hideSearchableDropdownResultsUntilQuery
+          }
+          locale={locale}
           onChange={onChange}
           question={question}
           value={value}

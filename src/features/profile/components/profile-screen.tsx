@@ -7,18 +7,18 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
-  View,
   useWindowDimensions,
+  View,
 } from 'react-native';
 
 import { useAuthContext } from '@features/auth/store/auth-provider';
-import { AppCard, AppText, AppTopBar } from '@shared/components';
+import { useViewerContext } from '@features/home/hooks/use-viewer-context';
+import { AppButton, AppCard, AppText, AppTopBar, showAlert } from '@shared/components';
+import { useTranslation } from '@shared/localization';
+import { requireLinkedInRecovery } from '@shared/services/linkedin-recovery-store';
 
-import { useMyProfile } from '../hooks/use-profile';
-import {
-  mockIndividualProfileResponse,
-  mockStartupProfileResponse,
-} from '../mock/profile.mock';
+import { useProfileCompleteness } from '../hooks/use-onboarding-answers';
+import { useMyProfile, useUserProfile } from '../hooks/use-profile';
 import type {
   MyProfileData,
   MyProfileResponse,
@@ -27,7 +27,11 @@ import type {
   ProfileEducationItem,
   ProfileExperienceItem,
   ProfileNamedItem,
+  ProfileStats,
+  ProfileTalentData,
+  UserProfileData,
 } from '../types/profile.types';
+import { ProfileCompletenessCard } from './profile-completeness-card';
 import { ProfileSkeleton } from './profile-skeleton';
 
 const BADGE_ICON_BY_ID: Record<string, keyof typeof Ionicons.glyphMap> = {
@@ -53,10 +57,8 @@ const ACCENT_SOFT_BG = '#2A2117';
 const DANGER = '#FF5A67';
 const DANGER_BORDER = 'rgba(255, 90, 103, 0.2)';
 
-type ProfileMockMode = 'startup' | 'individual';
-
 function hasUsableProfile(response?: MyProfileResponse): response is MyProfileResponse {
-  return typeof response?.data?.id === 'string' && response.data.id.length > 0;
+  return typeof response?.data?.talent?.name === 'string' && response.data.talent.name.length > 0;
 }
 
 function getInitials(value: string) {
@@ -76,12 +78,14 @@ function getImageUri(value: unknown) {
   return value.trim() || null;
 }
 
-function getAboutSectionDescription(kind: ProfileAboutKind) {
+type TFunction = ReturnType<typeof useTranslation>;
+
+function getAboutSectionDescription(kind: ProfileAboutKind, t: TFunction) {
   if (kind === 'personalDescription') {
-    return 'A quick summary of who this person is and what they are looking for.';
+    return t('profile.aboutPersonalDescription');
   }
 
-  return 'A quick summary of what this profile is building right now.';
+  return t('profile.aboutBuildingDescription');
 }
 
 function SectionHeader({
@@ -190,6 +194,13 @@ function StartupProfileCard({
   onEdit: () => void;
   startup: NonNullable<MyProfileData['startup']>;
 }) {
+  const t = useTranslation();
+  const visionItems = [
+    { icon: 'alert-circle-outline' as const, label: t('profile.problem'), value: startup.vision?.problem },
+    { icon: 'bulb-outline' as const, label: t('profile.solution'), value: startup.vision?.solution },
+    { icon: 'person-circle-outline' as const, label: t('profile.targetUsers'), value: startup.vision?.targetUsers },
+  ].filter((item) => item.value?.trim());
+
   return (
     <SectionCard className="gap-5 rounded-[24px] px-4 py-4">
       <View className="flex-row items-start gap-3">
@@ -203,7 +214,7 @@ function StartupProfileCard({
         <View className="min-w-0 flex-1 gap-1">
           <View className="flex-row flex-wrap items-center gap-2">
             <AppText className="text-[11px] tracking-[1.2px]" tone="muted" variant="label">
-              Startup
+              {t('profile.startup')}
             </AppText>
             <View
               className="rounded-full border px-2.5 py-1"
@@ -226,16 +237,42 @@ function StartupProfileCard({
       {startup.industries.length ? (
         <View className="gap-2.5">
           <AppText className="text-[11px] tracking-[1px]" tone="muted" variant="label">
-            Industries
+            {t('profile.industries')}
           </AppText>
           <NamedItemList items={startup.industries} />
+        </View>
+      ) : null}
+
+      {visionItems.length ? (
+        <View className="gap-2.5">
+          <AppText className="text-[11px] tracking-[1px]" tone="muted" variant="label">
+            {t('profile.vision')}
+          </AppText>
+          <View className="gap-2">
+            {visionItems.map((item) => (
+              <View
+                key={item.label}
+                className="gap-1.5 rounded-[16px] border px-3.5 py-3"
+                style={{ backgroundColor: SURFACE_MUTED, borderColor: BORDER_COLOR }}>
+                <View className="flex-row items-center gap-1.5">
+                  <Ionicons color={ACCENT} name={item.icon} size={14} />
+                  <AppText className="text-[12px]" tone="signal" variant="bodyStrong">
+                    {item.label}
+                  </AppText>
+                </View>
+                <AppText className="text-[13px] leading-5" tone="muted">
+                  {item.value}
+                </AppText>
+              </View>
+            ))}
+          </View>
         </View>
       ) : null}
 
       {startup.links.length ? (
         <View className="gap-2.5">
           <AppText className="text-[11px] tracking-[1px]" tone="muted" variant="label">
-            Links
+            {t('profile.links')}
           </AppText>
           <View className="gap-2">
             {startup.links.map((link) => (
@@ -273,55 +310,10 @@ function StartupProfileCard({
       >
         <Ionicons color={ACCENT} name="create-outline" size={15} />
         <AppText className="text-[13px]" variant="bodyStrong">
-          Edit Startup
+          {t('profile.editStartup')}
         </AppText>
       </Pressable>
     </SectionCard>
-  );
-}
-
-function MockProfileToggle({
-  mode,
-  onChange,
-}: {
-  mode: ProfileMockMode;
-  onChange: (mode: ProfileMockMode) => void;
-}) {
-  const options: { label: string; value: ProfileMockMode }[] = [
-    { label: 'Startup', value: 'startup' },
-    { label: 'Individual', value: 'individual' },
-  ];
-
-  return (
-    <View
-      className="flex-row rounded-[18px] border p-1"
-      style={{ backgroundColor: SURFACE_MUTED, borderColor: BORDER_COLOR }}
-    >
-      {options.map((option) => {
-        const isActive = mode === option.value;
-
-        return (
-          <Pressable
-            key={option.value}
-            className="min-h-10 flex-1 items-center justify-center rounded-[14px] px-3 active:opacity-80"
-            onPress={() => onChange(option.value)}
-            style={{
-              backgroundColor: isActive ? ACCENT_SOFT_BG : 'transparent',
-              borderColor: isActive ? ACCENT_BORDER : 'transparent',
-              borderWidth: 1,
-            }}
-          >
-            <AppText
-              className="text-[13px]"
-              tone={isActive ? 'signal' : 'muted'}
-              variant="bodyStrong"
-            >
-              {option.label}
-            </AppText>
-          </Pressable>
-        );
-      })}
-    </View>
   );
 }
 
@@ -329,9 +321,10 @@ function ProfileHero({
   onEdit,
   profile,
 }: {
-  onEdit: () => void;
-  profile: MyProfileData;
+  onEdit?: () => void;
+  profile: ProfileTalentData;
 }) {
+  const t = useTranslation();
   const initials = getInitials(profile.name);
   const photoUri = getImageUri(profile.photoUrl);
 
@@ -384,6 +377,7 @@ function ProfileHero({
               </AppText>
             </View>
 
+{onEdit ? (
             <Pressable
               className="min-h-10 flex-row items-center justify-center gap-1.5 rounded-full border px-3 active:opacity-80"
               onPress={onEdit}
@@ -391,9 +385,10 @@ function ProfileHero({
             >
               <Ionicons color={ACCENT} name="create-outline" size={15} />
               <AppText className="text-[13px]" variant="bodyStrong">
-                Edit
+                {t('profile.edit')}
               </AppText>
             </Pressable>
+            ) : null}
           </View>
 
           <View className="flex-row flex-wrap items-center gap-2">
@@ -420,20 +415,21 @@ function ProfileHero({
 function StatsOverview({
   stats,
 }: {
-  stats: MyProfileData['stats'];
+  stats: ProfileStats;
 }) {
+  const t = useTranslation();
   const entries = [
-    { label: 'Connections', value: stats.connections },
-    { label: 'Teams Joined', value: stats.teamsJoined },
-    { label: 'Connects', value: stats.matches },
+    { label: t('profile.statConnections'), value: stats.connections },
+    { label: t('profile.statTeamsJoined'), value: stats.teamsJoined },
+    { label: t('profile.statMatches'), value: stats.matches },
   ];
 
   return (
     <SectionCard className="gap-4 rounded-[24px] px-4 py-4">
       <SectionHeader
-        eyebrow="Snapshot"
+        eyebrow={t('profile.snapshot')}
         icon="bar-chart-outline"
-        title="Your network at a glance"
+        title={t('profile.snapshotTitle')}
       />
 
       <View
@@ -631,6 +627,8 @@ function EducationRow({ item }: { item: ProfileEducationItem }) {
 }
 
 function EmptyDetailTab({ label }: { label: string }) {
+  const t = useTranslation();
+
   return (
     <View
       className="items-center gap-2 rounded-[16px] border px-4 py-6"
@@ -638,7 +636,7 @@ function EmptyDetailTab({ label }: { label: string }) {
     >
       <Ionicons color="#667085" name="file-tray-outline" size={24} />
       <AppText align="center" className="text-[13px]" tone="muted">
-        No {label.toLowerCase()} added yet.
+        {t('profile.emptyDetail', { label: label.toLowerCase() })}
       </AppText>
     </View>
   );
@@ -651,6 +649,7 @@ function ExperienceEducationTabs({
   education: ProfileEducationItem[];
   experience: ProfileExperienceItem[];
 }) {
+  const t = useTranslation();
   const [activeTab, setActiveTab] = React.useState<ProfileDetailTab>(
     experience.length > 0 ? 'experience' : 'education'
   );
@@ -664,10 +663,10 @@ function ExperienceEducationTabs({
   return (
     <SectionCard className="gap-4 rounded-[24px] px-4 py-4">
       <SectionHeader
-        description="Roles and education that give matches more context."
-        eyebrow="Background"
+        description={t('profile.backgroundDescription')}
+        eyebrow={t('profile.background')}
         icon="briefcase-outline"
-        title="Experience & Education"
+        title={t('profile.backgroundTitle')}
       />
 
       <View
@@ -676,12 +675,12 @@ function ExperienceEducationTabs({
       >
         <ProfileDetailTabButton
           active={activeTab === 'experience'}
-          label="Experience"
+          label={t('profile.experience')}
           onPress={() => setActiveTab('experience')}
         />
         <ProfileDetailTabButton
           active={activeTab === 'education'}
-          label="Education"
+          label={t('profile.education')}
           onPress={() => setActiveTab('education')}
         />
       </View>
@@ -691,12 +690,12 @@ function ExperienceEducationTabs({
           experience.length ? (
             experience.map((item, index) => <ExperienceRow key={getExperienceKey(item, index)} item={item} />)
           ) : (
-            <EmptyDetailTab label="Experience" />
+            <EmptyDetailTab label={t('profile.experience')} />
           )
         ) : education.length ? (
           education.map((item, index) => <EducationRow key={getEducationKey(item, index)} item={item} />)
         ) : (
-          <EmptyDetailTab label="Education" />
+          <EmptyDetailTab label={t('profile.education')} />
         )}
       </View>
     </SectionCard>
@@ -704,19 +703,27 @@ function ExperienceEducationTabs({
 }
 
 function BottomSignOut({ onPress }: { onPress: () => void }) {
+  const t = useTranslation();
+
   return (
     <View className="gap-3 px-1 pt-2">
       <AppText className="text-[11px] tracking-[1px]" tone="muted" variant="label">
-        Account
+        {t('profile.account')}
       </AppText>
       <Pressable
         className="flex-row items-center justify-center gap-2 rounded-[18px] border px-4 py-4"
-        onPress={onPress}
+        // Signing back in needs an email code, so confirm first (QA error-prevention note).
+        onPress={() =>
+          showAlert(t('profile.signOutConfirm.title'), t('profile.signOutConfirm.message'), [
+            { style: 'cancel', text: t('profile.signOutConfirm.cancel') },
+            { onPress, style: 'destructive', text: t('profile.signOutConfirm.confirm') },
+          ])
+        }
         style={{ backgroundColor: '#1C1C21', borderColor: DANGER_BORDER }}
       >
         <Ionicons color={DANGER} name="log-out-outline" size={20} />
         <AppText className="text-[15px] font-semibold" style={{ color: DANGER }}>
-          Sign Out
+          {t('profile.signOut')}
         </AppText>
       </Pressable>
     </View>
@@ -725,35 +732,16 @@ function BottomSignOut({ onPress }: { onPress: () => void }) {
 
 export function ProfileScreen() {
   const router = useRouter();
+  const t = useTranslation();
   const { width } = useWindowDimensions();
   const { signOut } = useAuthContext();
-  const [mockMode, setMockMode] = React.useState<ProfileMockMode>('startup');
   const myProfileQuery = useMyProfile();
+  const viewerContext = useViewerContext();
   const myProfileResponse = myProfileQuery.data;
-  const shouldUseMockProfile =
+  const completeness = useProfileCompleteness();
+  const shouldShowProfileError =
     myProfileQuery.isError ||
     (myProfileQuery.isSuccess && !hasUsableProfile(myProfileResponse));
-  const mockProfile =
-    mockMode === 'startup'
-      ? mockStartupProfileResponse.data
-      : mockIndividualProfileResponse.data;
-
-  const effectiveProfile =
-    shouldUseMockProfile || !hasUsableProfile(myProfileResponse)
-      ? mockProfile
-      : myProfileResponse.data;
-
-  const aboutSection = effectiveProfile.sections.about;
-  const startup = effectiveProfile.startup;
-  const isStartupOwnerProfile = Boolean(startup);
-  const personalitySection = effectiveProfile.sections.personalityAndHobbies;
-  const skillsSection = effectiveProfile.sections.skills;
-  const interestsSection = effectiveProfile.sections.interests;
-  const experienceItems = effectiveProfile.sections.experience?.items ?? [];
-  const educationItems = effectiveProfile.sections.education?.items ?? [];
-  const highlightsSection = effectiveProfile.sections.highlights;
-  const shouldShowBackgroundTabs =
-    !isStartupOwnerProfile && (experienceItems.length > 0 || educationItems.length > 0);
   const shouldStackPanels = width < 390;
   const topBarAccessory = (
     <Pressable
@@ -767,12 +755,51 @@ export function ProfileScreen() {
     </Pressable>
   );
 
-  return (
-    <>
-      <Stack.Screen options={{ headerShown: false, title: '' }} />
-      <View className="flex-1" style={{ backgroundColor: '#262626' }}>
-        <AppTopBar rightAccessory={topBarAccessory} />
-        {!shouldUseMockProfile && !hasUsableProfile(myProfileResponse) ? (
+  if (shouldShowProfileError) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false, title: '' }} />
+        <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+          <AppTopBar rightAccessory={topBarAccessory} />
+          <ScrollView
+            className="flex-1"
+            contentContainerClassName="px-3.5 pt-3 pb-20"
+            contentInsetAdjustmentBehavior="automatic"
+            refreshControl={
+              <RefreshControl
+                onRefresh={myProfileQuery.refetch}
+                refreshing={myProfileQuery.isRefetching}
+                tintColor={ACCENT}
+              />
+            }>
+            <AppCard className="gap-4">
+              <View className="flex-row items-center gap-3">
+                <Ionicons color={ACCENT} name="alert-circle-outline" size={24} />
+                <AppText variant="subtitle">{t('profile.loadErrorTitle')}</AppText>
+              </View>
+              <AppText tone="muted">
+                {t('profile.loadErrorDetail')}
+              </AppText>
+              <AppButton
+                label={myProfileQuery.isRefetching ? t('profile.refreshing') : t('profile.tryAgain')}
+                onPress={() => {
+                  void myProfileQuery.refetch();
+                }}
+                variant="secondary"
+              />
+            </AppCard>
+          </ScrollView>
+        </View>
+      </>
+    );
+  }
+
+  if (!hasUsableProfile(myProfileResponse)) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false, title: '' }} />
+        <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+          <AppTopBar rightAccessory={topBarAccessory} />
           <ProfileSkeleton
             refreshControl={
               <RefreshControl
@@ -783,8 +810,32 @@ export function ProfileScreen() {
             }
             shouldStackPanels={shouldStackPanels}
           />
-        ) : (
-          <ScrollView
+        </View>
+      </>
+    );
+  }
+
+  const profile = myProfileResponse.data;
+  const talent = profile.talent;
+  const ownedStartup = profile.startup;
+  const startup = viewerContext === 'startup' ? ownedStartup : null;
+  const isStartupViewer = Boolean(startup);
+  const sections = startup?.sections ?? talent.sections;
+  const aboutSection = sections.about;
+  const personalitySection = talent.sections.personalityAndHobbies;
+  const skillsSection = sections.skills;
+  const interestsSection = sections.interests;
+  const experienceItems = talent.sections.experience?.items ?? [];
+  const educationItems = talent.sections.education?.items ?? [];
+  const highlightsSection = sections.highlights;
+  const shouldShowBackgroundTabs =
+    !isStartupViewer && (experienceItems.length > 0 || educationItems.length > 0);
+  return (
+    <>
+      <Stack.Screen options={{ headerShown: false, title: '' }} />
+      <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+        <AppTopBar rightAccessory={topBarAccessory} />
+        <ScrollView
             className="flex-1"
             contentContainerClassName="gap-5 px-3.5 pt-3 pb-20"
             contentInsetAdjustmentBehavior="automatic"
@@ -796,29 +847,59 @@ export function ProfileScreen() {
               />
             }
           >
-            <ProfileHero
-              onEdit={() => router.push('/profile/edit' as never)}
-              profile={effectiveProfile}
+              <ProfileHero
+                onEdit={() => router.push('/profile/edit' as never)}
+                profile={talent}
+              />
+
+            <ProfileCompletenessCard
+              {...completeness}
+              onPress={() => router.push('/profile/edit-answers' as never)}
             />
 
-            {shouldUseMockProfile ? (
-              <MockProfileToggle mode={mockMode} onChange={setMockMode} />
+            {profile.linkedinSync == null ? (
+              <Pressable
+                className="flex-row items-center gap-3 rounded-[20px] border px-4 py-4 active:opacity-90"
+                onPress={() => requireLinkedInRecovery({ optional: true })}
+                style={{ backgroundColor: SURFACE_RAISED, borderColor: BORDER_COLOR }}>
+                <Ionicons color="#0A66C2" name="logo-linkedin" size={24} />
+                <View className="min-w-0 flex-1">
+                  <AppText className="text-[15px]" variant="bodyStrong">
+                    {t('profile.linkedinRecommendTitle')}
+                  </AppText>
+                  <AppText className="text-[13px] leading-5" tone="muted">
+                    {t('profile.linkedinRecommendHint')}
+                  </AppText>
+                </View>
+                <Ionicons color={ACCENT} name="chevron-forward" size={18} />
+              </Pressable>
             ) : null}
 
-            <StatsOverview stats={effectiveProfile.stats} />
+            <Pressable
+              className="flex-row items-center gap-3 rounded-[20px] border px-4 py-3.5 active:opacity-90"
+              onPress={() => router.push('/profile/edit-answers' as never)}
+              style={{ backgroundColor: SURFACE_RAISED, borderColor: BORDER_COLOR }}>
+              <Ionicons color={ACCENT} name="create-outline" size={20} />
+              <AppText className="min-w-0 flex-1 text-[15px]" variant="bodyStrong">
+                {t('profile.answers.open')}
+              </AppText>
+              <Ionicons color={ACCENT} name="chevron-forward" size={18} />
+            </Pressable>
 
-            {startup ? (
+            <StatsOverview stats={profile.stats} />
+
+            {ownedStartup ? (
               <StartupProfileCard
                 onEdit={() => router.push('/profile/edit-startup' as never)}
-                startup={startup}
+                startup={ownedStartup}
               />
             ) : null}
 
             {aboutSection ? (
               <SectionCard>
                 <SectionHeader
-                  description={getAboutSectionDescription(aboutSection.kind)}
-                  eyebrow="About"
+                  description={getAboutSectionDescription(aboutSection.kind, t)}
+                  eyebrow={t('profile.about')}
                   icon="bulb-outline"
                   title={aboutSection.title}
                 />
@@ -828,11 +909,11 @@ export function ProfileScreen() {
               </SectionCard>
             ) : null}
 
-            {!isStartupOwnerProfile && personalitySection ? (
+            {!isStartupViewer && personalitySection?.items?.length ? (
               <SectionCard>
                 <SectionHeader
-                  description="Traits and hobbies that make the collaboration style easier to read."
-                  eyebrow="Personality"
+                  description={t('profile.personalityDescription')}
+                  eyebrow={t('profile.personality')}
                   icon="flash-outline"
                   title={personalitySection.title}
                 />
@@ -840,12 +921,12 @@ export function ProfileScreen() {
               </SectionCard>
             ) : null}
 
-            {skillsSection || interestsSection ? (
+            {skillsSection?.items?.length || interestsSection?.items?.length ? (
               <View className={shouldStackPanels ? 'gap-3' : 'flex-row gap-3'}>
-                {skillsSection ? (
+                {skillsSection?.items?.length ? (
                   <SectionCard className="min-h-[170px] flex-1 gap-4 rounded-[24px] px-4 py-4">
                     <SectionHeader
-                      eyebrow="Expertise"
+                      eyebrow={t('profile.expertise')}
                       icon="construct-outline"
                       title={skillsSection.title}
                     />
@@ -853,10 +934,10 @@ export function ProfileScreen() {
                   </SectionCard>
                 ) : null}
 
-                {interestsSection ? (
+                {interestsSection?.items?.length ? (
                   <SectionCard className="min-h-[170px] flex-1 gap-4 rounded-[24px] px-4 py-4">
                     <SectionHeader
-                      eyebrow="Focus"
+                      eyebrow={t('profile.focus')}
                       icon="compass-outline"
                       title={interestsSection.title}
                     />
@@ -873,10 +954,10 @@ export function ProfileScreen() {
             {highlightsSection?.items?.length ? (
               <SectionCard>
                 <SectionHeader
-                  description="Quick facts that help others understand experience and context."
-                  eyebrow="Highlights"
+                  description={t('profile.highlightsDescription')}
+                  eyebrow={t('profile.highlights')}
                   icon="sparkles-outline"
-                  title="Standout details"
+                  title={t('profile.highlightsTitle')}
                 />
                 <HighlightList items={highlightsSection.items} />
               </SectionCard>
@@ -884,7 +965,143 @@ export function ProfileScreen() {
 
             <BottomSignOut onPress={() => signOut()} />
           </ScrollView>
-        )}
+      </View>
+    </>
+  );
+}
+
+// Another person's profile, opened from Matches. Read only: no edit, completeness or settings.
+function UserStartupCard({ startup }: { startup: NonNullable<UserProfileData['startup']> }) {
+  const t = useTranslation();
+
+  return (
+    <SectionCard>
+      <SectionHeader eyebrow={t('profile.startup')} icon="rocket-outline" title={startup.name} />
+      {startup.tagline ? (
+        <AppText className="text-[15px] leading-6" tone="muted">
+          {startup.tagline}
+        </AppText>
+      ) : null}
+      {startup.stage?.label ? <NamedItemList items={[{ id: startup.stage.value, name: startup.stage.label }]} tone="warning" /> : null}
+      {startup.industries?.length ? <NamedItemList items={startup.industries} /> : null}
+      {startup.links?.map((link) => (
+        <Pressable
+          className="flex-row items-center gap-3 rounded-[16px] border px-3 py-3 active:opacity-80"
+          key={link.url}
+          onPress={() => void Linking.openURL(link.url).catch(() => undefined)}
+          style={{ backgroundColor: SURFACE_MUTED, borderColor: BORDER_COLOR }}>
+          <AppText className="min-w-0 flex-1 text-[14px]" numberOfLines={1} variant="bodyStrong">
+            {link.label}
+          </AppText>
+          <Ionicons color="rgba(255,255,255,0.45)" name="open-outline" size={15} />
+        </Pressable>
+      ))}
+    </SectionCard>
+  );
+}
+
+export function UserProfileScreen({ userId }: { userId: string }) {
+  const router = useRouter();
+  const t = useTranslation();
+  const { width } = useWindowDimensions();
+  const query = useUserProfile(userId);
+  const profile = query.data?.data;
+  const shouldStackPanels = width < 390;
+  const backButton = (
+    <Pressable
+      accessibilityLabel={t('common.back')}
+      className="h-10 w-10 items-center justify-center rounded-full border active:opacity-80"
+      hitSlop={10}
+      onPress={() => router.back()}
+      style={{ backgroundColor: SURFACE_RAISED, borderColor: BORDER_COLOR }}>
+      <Ionicons color={ACCENT} name="close" size={20} />
+    </Pressable>
+  );
+  const refreshControl = (
+    <RefreshControl onRefresh={query.refetch} refreshing={query.isRefetching} tintColor={ACCENT} />
+  );
+
+  if (!profile?.name) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false, title: '' }} />
+        <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+          <AppTopBar rightAccessory={backButton} />
+          {query.isError ? (
+            <ScrollView contentContainerClassName="px-3.5 pt-3" refreshControl={refreshControl}>
+              <AppCard className="gap-4">
+                <AppText variant="subtitle">{t('profile.loadErrorTitle')}</AppText>
+                <AppButton label={t('profile.tryAgain')} onPress={() => void query.refetch()} variant="secondary" />
+              </AppCard>
+            </ScrollView>
+          ) : (
+            <ProfileSkeleton refreshControl={refreshControl} shouldStackPanels={shouldStackPanels} />
+          )}
+        </View>
+      </>
+    );
+  }
+
+  const sections = profile.sections ?? {};
+  const experienceItems = sections.experience?.items ?? [];
+  const educationItems = sections.education?.items ?? [];
+
+  return (
+    <>
+      <Stack.Screen options={{ headerShown: false, title: '' }} />
+      <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+        <AppTopBar rightAccessory={backButton} />
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="gap-5 px-3.5 pt-3 pb-20"
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={refreshControl}>
+          <ProfileHero profile={{ ...profile, badges: profile.badges ?? [], sections }} />
+
+          {profile.startup?.name ? <UserStartupCard startup={profile.startup} /> : null}
+
+          {sections.about?.value ? (
+            <SectionCard>
+              <SectionHeader
+                eyebrow={t('profile.about')}
+                icon="bulb-outline"
+                title={sections.about.title}
+              />
+              <AppText className="text-[15px] leading-7" selectable tone="muted">
+                {sections.about.value}
+              </AppText>
+            </SectionCard>
+          ) : null}
+
+          {sections.skills?.items?.length ? (
+            <SectionCard>
+              <SectionHeader eyebrow={t('profile.expertise')} icon="construct-outline" title={sections.skills.title} />
+              <NamedItemList items={sections.skills.items} tone="warning" />
+            </SectionCard>
+          ) : null}
+
+          {sections.interests?.items?.length ? (
+            <SectionCard>
+              <SectionHeader eyebrow={t('profile.focus')} icon="compass-outline" title={sections.interests.title} />
+              <NamedItemList items={sections.interests.items} />
+            </SectionCard>
+          ) : null}
+
+          {sections.personalityAndHobbies?.items?.length ? (
+            <SectionCard>
+              <SectionHeader
+                eyebrow={t('profile.personality')}
+                icon="flash-outline"
+                title={sections.personalityAndHobbies.title}
+              />
+              <NamedItemList items={sections.personalityAndHobbies.items} />
+            </SectionCard>
+          ) : null}
+
+          {experienceItems.length || educationItems.length ? (
+            <ExperienceEducationTabs education={educationItems} experience={experienceItems} />
+          ) : null}
+        </ScrollView>
       </View>
     </>
   );

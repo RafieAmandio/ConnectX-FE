@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { Redirect, Stack, useRouter } from 'expo-router';
 import React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,15 +10,46 @@ import { Colors } from '@shared/theme';
 
 import { useAuth } from '../hooks/use-auth';
 import { getRouteForAuthPhase } from '../utils/auth-routing';
+import { NetworkVisualization } from './network-visualization';
 import { SplashScreen } from './splash-screen';
 
-const ACCENT = '#FF9A3E';
-const ONBOARDING_IMAGE = require('../../../../assets/images/onboarding.png');
+const ACCENT = '#FF9836';
+const CONNECTX_LOGO = require('../../../../assets/images/logo_welcome.png');
 
 export function WelcomeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { authPhase, isHydrated, session } = useAuth();
+  const { width } = useWindowDimensions();
+  const {
+    authPhase,
+    dismissWelcomeLaunchSplash,
+    isHydrated,
+    session,
+    shouldShowWelcomeLaunchSplash,
+  } = useAuth();
+  const [isManualSplashVisible, setIsManualSplashVisible] = React.useState(false);
+
+  React.useEffect(() => {
+    if (isHydrated && !session && authPhase === 'signed_out' && shouldShowWelcomeLaunchSplash) {
+      setIsManualSplashVisible(true);
+      return;
+    }
+
+    setIsManualSplashVisible(false);
+  }, [authPhase, isHydrated, session, shouldShowWelcomeLaunchSplash]);
+
+  React.useEffect(() => {
+    if (!isManualSplashVisible) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      dismissWelcomeLaunchSplash();
+      setIsManualSplashVisible(false);
+    }, 2000);
+
+    return () => clearTimeout(timer);
+  }, [dismissWelcomeLaunchSplash, isManualSplashVisible]);
 
   if (!isHydrated) {
     return <SplashScreen />;
@@ -27,6 +58,22 @@ export function WelcomeScreen() {
   if (session || authPhase !== 'signed_out') {
     return <Redirect href={getRouteForAuthPhase(authPhase)} />;
   }
+
+  if (isManualSplashVisible) {
+    return <SplashScreen showLoader={false} />;
+  }
+
+  const isCompactWidth = width < 390;
+  const isLargeWidth = width >= 420;
+  const horizontalPadding = width >= 420 ? 36 : 24;
+  const titleFontSize = isCompactWidth ? 30 : isLargeWidth ? 31 : 34;
+  const titleLineHeight = isCompactWidth ? 36 : isLargeWidth ? 37 : 40;
+  const logoWidth = isCompactWidth ? 132 : isLargeWidth ? 136 : 148;
+  const logoHeight = isCompactWidth ? 30 : isLargeWidth ? 31 : 34;
+  const subtitleFontSize = isCompactWidth ? 16 : isLargeWidth ? 15.5 : 17;
+  const subtitleLineHeight = isCompactWidth ? 24 : isLargeWidth ? 23 : 26;
+  const heroGap = isLargeWidth ? 7 : 8;
+  const heroPaddingY = isLargeWidth ? 32 : 40;
 
   return (
     <View className="flex-1" style={{ backgroundColor: Colors.dark.canvas }}>
@@ -37,35 +84,39 @@ export function WelcomeScreen() {
           flexGrow: 1,
           justifyContent: 'space-between',
           paddingBottom: Math.max(insets.bottom + 24, 40),
-          paddingHorizontal: 24,
+          paddingHorizontal: horizontalPadding,
           paddingTop: Math.max(insets.top + 48, 88),
         }}>
 
         <Animated.View
           entering={FadeInDown.delay(90).duration(420)}
-          className="items-center gap-8 py-10">
-          <Image
-            source={ONBOARDING_IMAGE}
-            style={{
-              width: '100%',
-              maxWidth: 320,
-              maxHeight: 320,
-              aspectRatio: 1,
-            }}
-            contentFit="contain"
-          />
+          className="items-center"
+          style={{ gap: heroGap * 4, paddingVertical: heroPaddingY }}>
+          <NetworkVisualization variant={isLargeWidth ? 'largeCompact' : 'default'} />
 
           <View className="items-center gap-3">
+            <View className="flex-row items-end justify-center gap-1.5">
+              <AppText
+                align="center"
+                variant="hero"
+                className="text-white"
+                style={{ fontSize: titleFontSize, lineHeight: titleLineHeight }}>
+                Welcome to
+              </AppText>
+              <Image
+                source={CONNECTX_LOGO}
+                contentFit="contain"
+                style={{ height: logoHeight, marginBottom: isCompactWidth ? 6 : 7, width: logoWidth }}
+              />
+            </View>
             <AppText
               align="center"
-              variant="hero"
-              className="text-[34px] leading-[40px] text-white">
-              Welcome to Connectx
-            </AppText>
-            <AppText
-              align="center"
-              className="max-w-[330px] text-[17px] leading-[26px]"
-              style={{ color: Colors.dark.textMuted }}>
+              className="max-w-[330px]"
+              style={{
+                color: Colors.dark.textMuted,
+                fontSize: subtitleFontSize,
+                lineHeight: subtitleLineHeight,
+              }}>
               Build your startup with co-founders, early teams, and driven builders all in one place.
             </AppText>
           </View>
@@ -75,7 +126,7 @@ export function WelcomeScreen() {
           <AppButton
             label="Next"
             size="lg"
-            onPress={() => router.replace('/login')}
+            onPress={() => router.replace('/get-started')}
             style={{ backgroundColor: ACCENT }}
           />
           <AppText

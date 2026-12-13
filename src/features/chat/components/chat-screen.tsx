@@ -3,23 +3,23 @@ import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, useRouter } from 'expo-router';
 import React from 'react';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  Alert,
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
   Linking,
   ListRenderItemInfo,
-  Platform,
   Pressable,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@features/auth';
-import { AppButton, AppText, AppTopBar } from '@shared/components';
+import { StartupInvitationComposer } from '@features/team/components/startup-invitation-composer';
+import { AppButton, AppText, AppTopBar, showAlert } from '@shared/components';
 
+import { ChatEmptyState } from './chat-empty-state';
 import type { ChatMessage, ChatRoom } from '../domain/models';
 import {
   useChatRooms,
@@ -152,7 +152,13 @@ const MessageBody = React.memo(function MessageBody({
         <Image
           contentFit="cover"
           source={{ uri: message.mediaUrl }}
-          style={{ borderRadius: 18, height: 220, width: 240 }}
+          style={{
+            borderRadius: 12,
+            borderBottomRightRadius: isOutgoing ? 2 : 12,
+            borderBottomLeftRadius: isOutgoing ? 12 : 2,
+            height: 220,
+            width: 240,
+          }}
         />
         {message.content ? (
           <AppText className={textClassName} variant="body">
@@ -174,11 +180,20 @@ const MessageBody = React.memo(function MessageBody({
           <Image
             contentFit="cover"
             source={{ uri: message.thumbnailUrl }}
-            style={{ borderRadius: 18, height: 180, width: 240 }}
+            style={{
+              borderRadius: 12,
+              borderBottomRightRadius: isOutgoing ? 2 : 12,
+              borderBottomLeftRadius: isOutgoing ? 12 : 2,
+              height: 180,
+              width: 240,
+            }}
           />
         ) : null}
 
-        <View className="flex-row items-center gap-3 rounded-[18px] border border-white/10 px-4 py-3">
+        <View
+          className={`flex-row items-center gap-3 border border-white/10 px-4 py-3 ${
+            isOutgoing ? 'rounded-[12px] rounded-br-[2px]' : 'rounded-[12px] rounded-bl-[2px]'
+          }`}>
           <Ionicons
             color={isOutgoing ? '#5C3D18' : '#F7B05B'}
             name={message.messageType === 'video' ? 'videocam-outline' : 'document-outline'}
@@ -341,55 +356,17 @@ const ConversationCard = React.memo(function ConversationCard({
 });
 
 function ChatListEmptyState({
-  isRefreshing,
   isUnavailable = false,
-  onRefresh,
+  onExplore,
 }: {
-  isRefreshing: boolean;
   isUnavailable?: boolean;
-  onRefresh: () => void;
+  onExplore: () => void;
 }) {
-  const title = isUnavailable ? 'Messages are taking a break' : 'No messages yet';
-  const description = isUnavailable
-    ? 'We could not load your conversations right now. Try again in a moment.'
-    : 'When someone reaches out, your conversations will show up here. For now, you are all caught up.';
+  const title = isUnavailable ? 'Unable to load messages' : 'No conversations yet';
+  const description =
+    'Messages will appear here when you get connects. Explore more profiles to start a conversation.';
 
-  return (
-    <View className="flex-1 justify-center px-1 py-10">
-      <View
-        className="rounded-[32px] border px-6 py-8"
-        style={{ backgroundColor: '#2C2C2C', borderColor: 'rgba(255, 255, 255, 0.08)' }}>
-        <View className="items-center gap-6">
-          <View className="relative items-center justify-center">
-            <View className="h-24 w-24 rounded-full bg-[#332519]" />
-            <View className="absolute h-16 w-16 items-center justify-center rounded-full bg-[#FF9A3E]">
-              <Ionicons color="#23160A" name="chatbubble-ellipses-outline" size={30} />
-            </View>
-            <View className="absolute -right-1 top-1 h-8 w-8 items-center justify-center rounded-full bg-[#232323]">
-              <Ionicons color="#FFD08A" name="sparkles-outline" size={16} />
-            </View>
-          </View>
-
-          <View className="gap-2">
-            <AppText align="center" className="text-white" variant="title">
-              {title}
-            </AppText>
-            <AppText align="center" className="text-[#B8B2AB]">
-              {description}
-            </AppText>
-          </View>
-
-          <AppButton
-            className="w-full rounded-[20px] bg-[#5B4225]"
-            disabled={isRefreshing}
-            label={isRefreshing ? 'Refreshing...' : 'Refresh inbox'}
-            onPress={onRefresh}
-            variant="ghost"
-          />
-        </View>
-      </View>
-    </View>
-  );
+  return <ChatEmptyState description={description} onExplore={onExplore} title={title} />;
 }
 
 function ConversationPanel({
@@ -405,6 +382,8 @@ function ConversationPanel({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [draftMessage, setDraftMessage] = React.useState('');
+  const [inviteComposerVisible, setInviteComposerVisible] = React.useState(false);
+  const [invitationMessage, setInvitationMessage] = React.useState<string | null>(null);
   const roomId = conversation?.id ?? null;
   const messagesQuery = useRoomMessages(roomId, isChatEnabled && Boolean(roomId));
   const markConversationReadMutation = useMarkConversationRead(roomId);
@@ -425,14 +404,14 @@ function ConversationPanel({
     const phoneNumber = normalizeDialableNumber(conversation?.participantWhatsappNumber);
 
     if (!phoneNumber) {
-      Alert.alert('Call unavailable', 'This user does not have a phone number available yet.');
+      showAlert('Call unavailable', 'This user does not have a phone number available yet.');
       return;
     }
 
     try {
       await Linking.openURL(`tel:${phoneNumber}`);
     } catch {
-      Alert.alert('Call unavailable', 'Your device could not open the phone dialer.');
+      showAlert('Call unavailable', 'Your device could not open the phone dialer.');
     }
   }, [conversation?.participantWhatsappNumber]);
 
@@ -506,7 +485,7 @@ function ConversationPanel({
     const asset = result.assets[0];
 
     if (!asset?.uri) {
-      Alert.alert('Image unavailable', 'The selected image could not be read.');
+      showAlert('Image unavailable', 'The selected image could not be read.');
       return;
     }
 
@@ -535,21 +514,22 @@ function ConversationPanel({
         (message.messageType === 'image' ||
           message.messageType === 'video' ||
           message.messageType === 'file');
+      const hasMediaOnly = hasRichMedia && !message.content;
 
       return (
         <View className={isOutgoing ? 'items-end' : 'items-start'}>
           <View
             className={
               isOutgoing
-                ? `max-w-[82%] rounded-[26px] rounded-br-[10px] bg-[#FF9D3D] ${hasRichMedia ? 'p-3' : 'px-5 py-4'}`
-                : `max-w-[82%] rounded-[26px] rounded-bl-[10px] bg-[#313131] ${hasRichMedia ? 'p-3' : 'px-5 py-4'}`
+                ? `max-w-[82%] rounded-[16px] rounded-br-[4px] bg-[#FF9D3D] ${hasMediaOnly ? 'p-1.5' : 'px-4 py-2.5'}`
+                : `max-w-[82%] rounded-[16px] rounded-bl-[4px] bg-[#313131] border border-white/[0.04] ${hasMediaOnly ? 'p-1.5' : 'px-4 py-2.5'}`
             }>
             <MessageBody
               isOutgoing={isOutgoing}
               message={message}
             />
             <AppText
-              className={isOutgoing ? 'mt-2 text-[#7C5526]' : 'mt-2 text-[#97928B]'}
+              className={isOutgoing ? 'mt-1.5 text-[#7C5526]' : 'mt-1.5 text-[#97928B]'}
               variant="code">
               {formatMessageTime(message.createdAt)}
               {message.status === 'sending' ? ' · sending' : ''}
@@ -607,7 +587,7 @@ function ConversationPanel({
 
   return (
     <View className="flex-1">
-      <View 
+      <View
         className="flex-row items-center gap-3 px-4 pb-4"
         style={{ paddingTop: Math.max(insets.top + 8, 16) }}>
         {showBackButton ? (
@@ -627,6 +607,11 @@ function ConversationPanel({
           <AppText className="text-[#9C9893]" numberOfLines={1}>
             {getConversationSubtitle(conversation, presence.members.length)}
           </AppText>
+          {invitationMessage ? (
+            <AppText className="text-[#7DD37D]" numberOfLines={1} variant="code">
+              {invitationMessage}
+            </AppText>
+          ) : null}
         </View>
 
         <Pressable
@@ -643,6 +628,10 @@ function ConversationPanel({
           className="min-h-12 rounded-full border border-[#7A562D] bg-[#5B4225] px-5"
           detail={undefined}
           label="Add to Team"
+          onPress={() => {
+            setInvitationMessage(null);
+            setInviteComposerVisible(true);
+          }}
           size="md"
           variant="ghost"
         />
@@ -728,6 +717,7 @@ function ConversationPanel({
               multiline
               onChangeText={setDraftMessage}
               placeholder="Type a message..."
+              style={{ letterSpacing: 0 }}
               placeholderTextColor="#7D7974"
               value={draftMessage}
             />
@@ -748,6 +738,16 @@ function ConversationPanel({
           </Pressable>
         </View>
       </View>
+      <StartupInvitationComposer
+        onClose={() => {
+          setInviteComposerVisible(false);
+        }}
+        onSuccess={(message) => {
+          setInvitationMessage(message);
+        }}
+        recipientName={conversation.title}
+        visible={inviteComposerVisible}
+      />
     </View>
   );
 }
@@ -934,10 +934,9 @@ export function ChatListScreen() {
             keyExtractor={(item) => item.id}
             ListEmptyComponent={
               <ChatListEmptyState
-                isRefreshing={conversationsQuery.isRefetching}
                 isUnavailable={conversationsQuery.error instanceof Error}
-                onRefresh={() => {
-                  void conversationsQuery.refetch();
+                onExplore={() => {
+                  router.replace('/(tabs)' as never);
                 }}
               />
             }
@@ -970,7 +969,7 @@ export function ChatConversationScreen({ conversationId }: { conversationId: str
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior="padding"
         className="flex-1"
         style={{ backgroundColor: '#262626' }}
         keyboardVerticalOffset={0}>

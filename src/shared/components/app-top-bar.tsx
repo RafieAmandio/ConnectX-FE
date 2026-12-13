@@ -1,8 +1,7 @@
+import Constants from 'expo-constants';
 import { Image } from 'expo-image';
 import React from 'react';
 import { View } from 'react-native';
-
-import { useRevenueCat } from '@features/revenuecat';
 
 import { AppText } from './app-text';
 
@@ -16,8 +15,8 @@ type AppTopBarProps = {
 };
 
 export function AppTopBar({ rightAccessory }: AppTopBarProps) {
-  const { isConnectXProActive } = useRevenueCat();
-  const badgeLabel = isConnectXProActive ? 'V1 PREMIUM' : 'V1 FREE';
+  // The installed app's version (app.json), never a typed-in number.
+  const badgeLabel = Constants.expoConfig?.version ?? '';
 
   return (
     <View

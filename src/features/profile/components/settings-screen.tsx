@@ -1,21 +1,26 @@
 import { Ionicons } from '@expo/vector-icons';
+import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
 import React from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Linking,
   Pressable,
   ScrollView,
   Switch,
   View,
 } from 'react-native';
-import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useAuthContext } from '@features/auth/store/auth-provider';
+import { useQuery } from '@tanstack/react-query';
+
+import { useAuth } from '@features/auth';
 import { REVENUECAT_OFFERING_IDS, useRevenueCat } from '@features/revenuecat';
-import { AppCard, AppText } from '@shared/components';
+import { AppCard, AppText, showAlert } from '@shared/components';
+import { LOCALE_LABELS, useLocale, useTranslation, type AppLocale } from '@shared/localization';
+import { apiFetch } from '@shared/services/api';
+
+import { useProfileCompleteness } from '../hooks/use-onboarding-answers';
 
 import {
   useActivateMyAccount,
@@ -27,6 +32,9 @@ import {
   useUpdateNotificationSettings,
 } from '../hooks/use-settings';
 import type { SupportTicketType } from '../types/settings.types';
+import { ProfileCompletenessCard } from './profile-completeness-card';
+import { ChangeAccountContactModal } from './change-account-contact-modal';
+import { ChangePasswordModal } from './change-password-modal';
 import { SupportTicketModal } from './support-ticket-modal';
 
 const SETTINGS_LINKS = {
@@ -123,6 +131,8 @@ function SettingsRow({
 }) {
   const toneColors = getToneColors(tone);
   const isDisabled = disabled || isLoading;
+  // Emails and phone numbers do not fit the right column; show them under the title instead.
+  const isLongValue = Boolean(value && value.length > 12);
 
   return (
     <Pressable
@@ -151,23 +161,31 @@ function SettingsRow({
             {description}
           </AppText>
         ) : null}
-      </View>
-
-      <View className="min-w-[36px] items-end">
-        {isLoading ? (
-          <ActivityIndicator color={toneColors.iconColor} size="small" />
-        ) : value ? (
-          <AppText
-            align="right"
-            className="max-w-[96px] text-[12px] leading-4"
-            numberOfLines={2}
-            style={{ color: toneColors.iconColor }}
-            variant="bodyStrong"
-          >
+        {isLongValue ? (
+          <AppText className="text-[13px] leading-5" numberOfLines={1} style={{ color: palette.accent }} variant="bodyStrong">
             {value}
           </AppText>
+        ) : null}
+      </View>
+
+      <View className="flex-row items-center gap-1.5">
+        {isLoading ? (
+          <ActivityIndicator color={toneColors.iconColor} size="small" />
         ) : (
-          <Ionicons color="rgba(255,255,255,0.45)" name="chevron-forward" size={17} />
+          <>
+            {value && !isLongValue ? (
+              <AppText
+                align="right"
+                className="max-w-[96px] text-[12px] leading-4"
+                numberOfLines={2}
+                style={{ color: toneColors.iconColor }}
+                variant="bodyStrong"
+              >
+                {value}
+              </AppText>
+            ) : null}
+            <Ionicons color="rgba(255,255,255,0.45)" name="chevron-forward" size={17} />
+          </>
         )}
       </View>
     </Pressable>
@@ -231,10 +249,17 @@ function NotificationToggleRow({
   );
 }
 
+type ProPlansResponse = {
+  plans?: { id: string; available: boolean; remaining?: number; cap?: number }[];
+};
+
 export function SettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { session, signOut } = useAuthContext();
+  const { refreshSession, session, signOut } = useAuth();
+  const { locale, localeLabel, setLocale } = useLocale();
+  const t = useTranslation();
+
   const {
     isConnectXProActive,
     isLoading: isRevenueCatLoading,
@@ -249,22 +274,54 @@ export function SettingsScreen() {
   const notificationSettingsQuery = useNotificationSettings();
   const updateNotificationsMutation = useUpdateNotificationSettings();
   const [supportTicketType, setSupportTicketType] = React.useState<SupportTicketType | null>(null);
+  const [accountContactChange, setAccountContactChange] = React.useState<'email' | 'whatsapp' | null>(null);
+  const [isChangePasswordVisible, setIsChangePasswordVisible] = React.useState(false);
   const notificationData = notificationSettingsQuery.data?.data;
-  const sessionPremium = false;
+  const completeness = useProfileCompleteness();
+  const lifetimePlan = useQuery({
+    queryFn: () => apiFetch<ProPlansResponse>('/api/v1/pro/plans'),
+    queryKey: ['pro', 'plans'],
+  }).data?.plans?.find((plan) => plan.id === 'lifetime');
+  const sessionPremium = Boolean(session?.premium?.isPremium);
   const isProfileActive = session?.user?.is_active !== false;
   const isPremiumActive = isConnectXProActive || sessionPremium;
   const isProfileStatusPending = pauseAccountMutation.isPending || activateAccountMutation.isPending;
   const isAccountActionPending = isProfileStatusPending || deleteAccountMutation.isPending;
   const subscriptionDescription = isPremiumActive
-    ? 'Your premium access is active for this account.'
-    : 'Review available ConnectX Pro plans and restore purchases.';
+    ? t('settings.subscriptionActiveDescription')
+    : t('settings.subscriptionInactiveDescription');
 
   async function openExternalUrl(url: string) {
     try {
       await Linking.openURL(url);
     } catch {
-      Alert.alert('Link unavailable', 'This link could not be opened right now.');
+      showAlert(t('settings.linkUnavailableTitle'), t('settings.linkUnavailableMessage'));
     }
+  }
+
+  function selectLanguage(nextLocale: AppLocale) {
+    if (nextLocale === locale) {
+      return;
+    }
+
+    void setLocale(nextLocale);
+  }
+
+  function openLanguageSelector() {
+    showAlert(t('settings.language.alertTitle'), t('settings.language.alertMessage'), [
+      {
+        onPress: () => selectLanguage('en'),
+        text: LOCALE_LABELS.en,
+      },
+      {
+        onPress: () => selectLanguage('id'),
+        text: LOCALE_LABELS.id,
+      },
+      {
+        style: 'cancel',
+        text: t('settings.language.cancel'),
+      },
+    ]);
   }
 
   async function handleSubscriptionPress() {
@@ -280,72 +337,72 @@ export function SettingsScreen() {
           return;
         }
 
-        Alert.alert('Subscription unavailable', 'Subscription management is not available on this build.');
+        showAlert(t('settings.subscriptionUnavailableTitle'), t('settings.subscriptionManagementUnavailable'));
         return;
       }
 
       if (!isRevenueCatSupported) {
-        Alert.alert('Subscription unavailable', 'Premium checkout is not available on this build.');
+        showAlert(t('settings.subscriptionUnavailableTitle'), t('settings.subscriptionCheckoutUnavailable'));
         return;
       }
 
       await presentPaywallForOffering(REVENUECAT_OFFERING_IDS.connectXPro);
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : 'Unable to open subscription settings.';
-      Alert.alert('Subscription unavailable', message);
+        error instanceof Error ? error.message : t('settings.subscriptionOpenError');
+      showAlert(t('settings.subscriptionUnavailableTitle'), message);
     }
   }
 
   async function pauseAccount() {
     try {
       const response = await pauseAccountMutation.mutateAsync();
-
-      Alert.alert('Profile paused', response.message || 'Your profile has been paused.');
+      await refreshSession();
+      showAlert(t('settings.profilePausedTitle'), response.message || t('settings.profilePausedMessage'));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to pause your profile.';
-      Alert.alert('Pause failed', message);
+      const message = error instanceof Error ? error.message : t('settings.pauseFailedMessage');
+      showAlert(t('settings.pauseFailedTitle'), message);
     }
   }
 
   async function activateAccount() {
     try {
       const response = await activateAccountMutation.mutateAsync();
-
-      Alert.alert('Profile activated', response.message || 'Your profile is active again.');
+      await refreshSession();
+      showAlert(t('settings.profileActivatedTitle'), response.message || t('settings.profileActivatedMessage'));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to activate your profile.';
-      Alert.alert('Activation failed', message);
+      const message = error instanceof Error ? error.message : t('settings.activationFailedMessage');
+      showAlert(t('settings.activationFailedTitle'), message);
     }
   }
 
   function confirmPauseAccount() {
-    Alert.alert(
-      'Pause profile?',
-      'Your profile will be hidden or deactivated.',
+    showAlert(
+      t('settings.pauseConfirmTitle'),
+      t('settings.pauseConfirmMessage'),
       [
-        { style: 'cancel', text: 'Cancel' },
+        { style: 'cancel', text: t('settings.cancel') },
         {
           onPress: () => {
             void pauseAccount();
           },
-          text: 'Pause',
+          text: t('settings.pause'),
         },
       ]
     );
   }
 
   function confirmActivateAccount() {
-    Alert.alert(
-      'Activate profile?',
-      'Your profile will become visible again according to backend account rules.',
+    showAlert(
+      t('settings.activateConfirmTitle'),
+      t('settings.activateConfirmMessage'),
       [
-        { style: 'cancel', text: 'Cancel' },
+        { style: 'cancel', text: t('settings.cancel') },
         {
           onPress: () => {
             void activateAccount();
           },
-          text: 'Activate',
+          text: t('settings.activate'),
         },
       ]
     );
@@ -355,36 +412,36 @@ export function SettingsScreen() {
     try {
       const response = await deleteAccountMutation.mutateAsync();
 
-      Alert.alert(
-        'Deletion requested',
-        response.message || 'Your account deletion request has been scheduled.',
+      showAlert(
+        t('settings.deletionRequestedTitle'),
+        response.message || t('settings.deletionRequestedMessage'),
         [
           {
             onPress: () => {
               void signOut();
             },
-            text: 'OK',
+            text: t('settings.ok'),
           },
         ]
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to request account deletion.';
-      Alert.alert('Delete failed', message);
+      const message = error instanceof Error ? error.message : t('settings.deleteFailedMessage');
+      showAlert(t('settings.deleteFailedTitle'), message);
     }
   }
 
   function confirmDeleteAccount() {
-    Alert.alert(
-      'Delete account?',
-      'This will request account deletion and sign you out after the request is accepted.',
+    showAlert(
+      t('settings.deleteConfirmTitle'),
+      t('settings.deleteConfirmMessage'),
       [
-        { style: 'cancel', text: 'Cancel' },
+        { style: 'cancel', text: t('settings.cancel') },
         {
           onPress: () => {
             void requestAccountDeletion();
           },
           style: 'destructive',
-          text: 'Request deletion',
+          text: t('settings.requestDeletion'),
         },
       ]
     );
@@ -392,7 +449,7 @@ export function SettingsScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: false, title: 'Settings' }} />
+      <Stack.Screen options={{ headerShown: false, title: t('settings.routeTitle') }} />
       <View className="flex-1" style={{ backgroundColor: palette.canvas }}>
         <View
           className="flex-row items-center justify-between border-b px-5 pb-4"
@@ -413,10 +470,10 @@ export function SettingsScreen() {
 
           <View className="min-w-0 flex-1 px-4">
             <AppText className="text-[21px]" numberOfLines={1} variant="title">
-              Settings
+              {t('settings.headerTitle')}
             </AppText>
             <AppText className="text-[13px]" numberOfLines={1} tone="muted">
-              Account, profile, and subscription controls.
+              {t('settings.headerDescription')}
             </AppText>
           </View>
 
@@ -437,70 +494,85 @@ export function SettingsScreen() {
           }}
           contentInsetAdjustmentBehavior="automatic"
         >
-          <Section title="Notifications">
+          <ProfileCompletenessCard
+            {...completeness}
+            onPress={() => router.push('/profile/edit-answers' as never)}
+          />
+
+          <Section title={t('settings.language.section')}>
+            <SettingsRow
+              description={t('settings.language.description')}
+              icon="language-outline"
+              onPress={openLanguageSelector}
+              title={t('settings.language.title')}
+              value={localeLabel}
+            />
+          </Section>
+
+          <Section title={t('settings.notifications.section')}>
             <NotificationToggleRow
-              description="Stay updated on new connections."
+              description={t('settings.notifications.pushDescription')}
               enabled={notificationData?.push_enabled ?? true}
               icon="notifications-outline"
               isUpdating={updateNotificationsMutation.isPending}
               onToggle={(value) => {
                 updateNotificationsMutation.mutate({ push_enabled: value });
               }}
-              title="Push Notifications"
+              title={t('settings.notifications.pushTitle')}
             />
             <NotificationToggleRow
-              description="Receive updates in your inbox."
+              description={t('settings.notifications.emailDescription')}
               enabled={notificationData?.email_enabled ?? true}
               icon="mail-outline"
               isUpdating={updateNotificationsMutation.isPending}
               onToggle={(value) => {
                 updateNotificationsMutation.mutate({ email_enabled: value });
               }}
-              title="Email Notifications"
+              title={t('settings.notifications.emailTitle')}
             />
           </Section>
 
-          <Section title="Legal">
+          <Section title={t('settings.legal.section')}>
             <SettingsRow
-              description="Read how ConnectX handles your data."
+              description={t('settings.legal.privacyDescription')}
               icon="shield-checkmark-outline"
               onPress={() => {
                 void openExternalUrl(SETTINGS_LINKS.privacy);
               }}
-              title="Privacy Policy"
+              title={t('settings.legal.privacyTitle')}
             />
             <SettingsRow
-              description="Review the terms that govern ConnectX usage."
+              description={t('settings.legal.termsDescription')}
               icon="document-text-outline"
               onPress={() => {
                 void openExternalUrl(SETTINGS_LINKS.terms);
               }}
-              title="Terms & Policy"
+              title={t('settings.legal.termsTitle')}
             />
           </Section>
 
-          <Section title="Help Center">
+          <Section title={t('settings.help.section')}>
             <SettingsRow
-              description="Share an idea, feature, or enhancement."
+              description={t('settings.help.featureDescription')}
               icon="bulb-outline"
               onPress={() => setSupportTicketType('feature_request')}
-              title="Feature Request"
+              title={t('settings.help.featureTitle')}
             />
             <SettingsRow
-              description="Help us zap those bugs and glitches."
+              description={t('settings.help.bugDescription')}
               icon="bug-outline"
               onPress={() => setSupportTicketType('bug_report')}
-              title="Bug Report"
+              title={t('settings.help.bugTitle')}
             />
             <SettingsRow
-              description="Need a hand? Let us know."
+              description={t('settings.help.supportDescription')}
               icon="chatbubble-ellipses-outline"
               onPress={() => setSupportTicketType('contact_support')}
-              title="Contact Support"
+              title={t('settings.help.supportTitle')}
             />
           </Section>
 
-          <Section title="Subscription">
+          <Section title={t('settings.subscription.section')}>
             <SettingsRow
               description={subscriptionDescription}
               icon={isPremiumActive ? 'sparkles-outline' : 'card-outline'}
@@ -508,46 +580,84 @@ export function SettingsScreen() {
               onPress={() => {
                 void handleSubscriptionPress();
               }}
-              title="ConnectX Premium"
-              tone={isPremiumActive ? 'success' : 'accent'}
-              value={isPremiumActive ? 'Premium active' : 'Free'}
+              title={t('settings.subscription.title')}
+              tone="accent"
+              value={isPremiumActive ? t('settings.subscription.activeValue') : t('settings.subscription.freeValue')}
             />
+            {!isPremiumActive && lifetimePlan?.available ? (
+              <AppText className="px-1 text-[12px] leading-5 text-[#FFB066]">
+                {t('settings.subscription.lifetimeNotice', {
+                  cap: (lifetimePlan.cap ?? 10000).toLocaleString(locale === 'id' ? 'id-ID' : 'en-US'),
+                  remaining: (lifetimePlan.remaining ?? 0).toLocaleString(locale === 'id' ? 'id-ID' : 'en-US'),
+                })}
+              </AppText>
+            ) : null}
           </Section>
 
-          <Section title="Profile">
+          <Section title={t('settings.profile.section')}>
+            {session?.method === 'email' ? (
+              <>
+                <SettingsRow
+                  description={t('settings.profile.changeEmailDescription')}
+                  icon="mail-outline"
+                  onPress={() => setAccountContactChange('email')}
+                  title={t('settings.profile.changeEmailTitle')}
+                  value={session.email}
+                />
+                <SettingsRow
+                  description={t('settings.profile.changePasswordDescription')}
+                  icon="key-outline"
+                  onPress={() => setIsChangePasswordVisible(true)}
+                  title={t('settings.profile.changePasswordTitle')}
+                />
+              </>
+            ) : null}
+            <SettingsRow
+              description={t('settings.profile.changeWhatsappDescription')}
+              icon="logo-whatsapp"
+              onPress={() => setAccountContactChange('whatsapp')}
+              title={t('settings.profile.changeWhatsappTitle')}
+              value={session?.user?.whatsapp_number ?? undefined}
+            />
+            <SettingsRow
+              description={t('safety.blockedUsersDescription')}
+              icon="ban-outline"
+              onPress={() => router.push('/profile/blocked-users' as never)}
+              title={t('safety.blockedUsers')}
+            />
             <SettingsRow
               description={
                 isProfileActive
-                  ? 'Hide or deactivate your profile without signing out.'
-                  : 'Make your profile active and visible again.'
+                  ? t('settings.profile.pauseDescription')
+                  : t('settings.profile.activateDescription')
               }
               disabled={isAccountActionPending}
               icon={isProfileActive ? 'pause-circle-outline' : 'play-circle-outline'}
               isLoading={isProfileStatusPending}
               onPress={isProfileActive ? confirmPauseAccount : confirmActivateAccount}
-              title={isProfileActive ? 'Pause profile' : 'Activate profile'}
+              title={isProfileActive ? t('settings.profile.pauseTitle') : t('settings.profile.activateTitle')}
               tone={isProfileActive ? 'accent' : 'success'}
             />
             <SettingsRow
-              description="Request scheduled account deletion from ConnectX."
+              description={t('settings.profile.deleteDescription')}
               disabled={isAccountActionPending}
               icon="trash-outline"
               isLoading={deleteAccountMutation.isPending}
               onPress={confirmDeleteAccount}
-              title="Delete account"
+              title={t('settings.profile.deleteTitle')}
               tone="danger"
             />
-            <SettingsRow
+            {/* <SettingsRow
               description="Sign out of your ConnectX account."
               icon="log-out-outline"
               onPress={() => void signOut()}
               title="Log Out"
               tone="danger"
-            />
+            /> */}
           </Section>
 
           <AppText align="center" className="text-[12px] pt-2" tone="muted">
-            Version {Constants.expoConfig?.version ?? '0.0.0'}
+            {t('settings.version', { version: Constants.expoConfig?.version ?? '0.0.0' })}
           </AppText>
         </ScrollView>
 
@@ -556,6 +666,26 @@ export function SettingsScreen() {
             onClose={() => setSupportTicketType(null)}
             ticketType={supportTicketType}
             visible={Boolean(supportTicketType)}
+          />
+        ) : null}
+        <ChangePasswordModal
+          onClose={() => setIsChangePasswordVisible(false)}
+          visible={isChangePasswordVisible}
+        />
+        {accountContactChange ? (
+          <ChangeAccountContactModal
+            currentValue={
+              accountContactChange === 'email'
+                ? session?.email
+                : session?.user?.whatsapp_number
+            }
+            kind={accountContactChange}
+            onClose={() => setAccountContactChange(null)}
+            onConfirmed={async () => {
+              const res = await refreshSession();
+              console.log('refreshSession response when changing contact:', JSON.stringify(res, null, 2));
+            }}
+            visible
           />
         ) : null}
       </View>

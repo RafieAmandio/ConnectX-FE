@@ -1,4 +1,10 @@
 import { apiFetch } from '@shared/services/api';
+import {
+  composeLinkedInUrl,
+  getLinkedInSlugKindForQuestion,
+  isValidLinkedInSlug,
+  normalizeLinkedInSlug,
+} from '@shared/utils/linkedin';
 
 import { getVisibleQuestions } from '../mock/registry';
 import type {
@@ -9,6 +15,7 @@ import type {
   OnboardingBackResponse,
   OnboardingLocale,
   OnboardingNextStepResponse,
+  OnboardingOptionsSearchResponse,
   OnboardingQuestion,
   OnboardingSessionResponse,
   OnboardingStartParams,
@@ -19,10 +26,22 @@ import type {
 const ONBOARDING_API = {
   BACK: (sessionId: string) => `/api/v1/onboarding/sessions/${sessionId}/back`,
   CURRENT: (sessionId: string) => `/api/v1/onboarding/sessions/${sessionId}/current`,
+  OPTIONS_SEARCH: '/api/v1/onboarding/options/search',
   SESSION: (sessionId: string) => `/api/v1/onboarding/sessions/${sessionId}`,
   SESSIONS: '/api/v1/onboarding/sessions',
   SUBMIT_ANSWER: (sessionId: string) => `/api/v1/onboarding/sessions/${sessionId}/answer`,
+  UPLOAD: '/api/v1/upload',
 } as const;
+
+export type OnboardingUploadAsset = {
+  fileName?: string | null;
+  mimeType?: string | null;
+  uri: string;
+};
+
+export type OnboardingUploadedFile = {
+  url: string;
+};
 
 function localeHeaders(locale: OnboardingLocale) {
   return {
@@ -46,6 +65,32 @@ function normalizeStringValue(value: OnboardingAnswerValue | undefined) {
   }
 
   return value.trim();
+}
+
+function shouldAcceptSocialHandle(question: OnboardingQuestion) {
+  return question.id === 'q_su_twitter' || question.id === 'q_su_instagram';
+}
+
+function hasUrlScheme(value: string) {
+  return /^https?:\/\//i.test(value);
+}
+
+function normalizeUrlValue(
+  question: OnboardingQuestion,
+  value: OnboardingAnswerValue | undefined
+) {
+  const normalizedValue = normalizeStringValue(value);
+  const linkedInSlugKind = getLinkedInSlugKindForQuestion(question);
+
+  if (linkedInSlugKind) {
+    return normalizeLinkedInSlug(normalizedValue, linkedInSlugKind);
+  }
+
+  if (!normalizedValue || shouldAcceptSocialHandle(question) || hasUrlScheme(normalizedValue)) {
+    return normalizedValue;
+  }
+
+  return `https://${normalizedValue}`;
 }
 
 function normalizeAnswerValue(
@@ -92,9 +137,82 @@ function normalizeAnswerValue(
         currency: value.currency.trim(),
       };
     }
+    case 'file_upload':
+      return normalizeStringValue(value);
+    case 'url':
+      return normalizeUrlValue(question, value);
     default:
       return normalizeStringValue(value);
   }
+}
+
+function extractUploadFileName(asset: OnboardingUploadAsset) {
+  const fileName = asset.fileName?.trim();
+
+  if (fileName) {
+    return fileName;
+  }
+
+  const uriFileName = asset.uri.split('/').pop()?.split('?')[0]?.trim();
+
+  return uriFileName || `onboarding-upload-${Date.now()}.jpg`;
+}
+
+function getRecordProperty(value: unknown, key: string) {
+  if (!value || typeof value !== 'object' || !(key in value)) {
+    return undefined;
+  }
+
+  return (value as Record<string, unknown>)[key];
+}
+
+function getUploadUrl(payload: unknown): string | null {
+  const directUrl = getRecordProperty(payload, 'url');
+
+  if (typeof directUrl === 'string' && directUrl.trim()) {
+    return directUrl.trim();
+  }
+
+  const data = getRecordProperty(payload, 'data');
+  const dataUrl = getRecordProperty(data, 'url');
+
+  if (typeof dataUrl === 'string' && dataUrl.trim()) {
+    return dataUrl.trim();
+  }
+
+  const media = getRecordProperty(payload, 'media');
+  const mediaUrl = getRecordProperty(media, 'url');
+
+  if (typeof mediaUrl === 'string' && mediaUrl.trim()) {
+    return mediaUrl.trim();
+  }
+
+  return null;
+}
+
+export async function uploadOnboardingFile(asset: OnboardingUploadAsset) {
+  const formData = new FormData();
+
+  formData.append(
+    'file',
+    {
+      name: extractUploadFileName(asset),
+      type: asset.mimeType?.trim() || 'image/jpeg',
+      uri: asset.uri,
+    } as any
+  );
+
+  const response = await apiFetch<unknown>(ONBOARDING_API.UPLOAD, {
+    body: formData,
+    method: 'POST',
+  });
+  const url = getUploadUrl(response);
+
+  if (!url) {
+    throw new Error('Upload succeeded but did not return a file URL.');
+  }
+
+  return { url } satisfies OnboardingUploadedFile;
 }
 
 function getQuestionValue(
@@ -102,6 +220,63 @@ function getQuestionValue(
   answers: OnboardingAnswers
 ) {
   return normalizeAnswerValue(question, answers[question.id]);
+}
+
+function summarizeQuestionForLog(question: OnboardingQuestion) {
+  return {
+    id: question.id,
+    label: question.label,
+    option_count: question.options?.length ?? 0,
+    required: question.required,
+    type: question.type,
+  };
+}
+
+export function summarizeOnboardingStepForLog(step: OnboardingStep | null | undefined) {
+  if (!step) {
+    return null;
+  }
+
+  return {
+    id: step.id,
+    progress: step.overall_progress,
+    question_count: step.questions.length,
+    questions: step.questions.map(summarizeQuestionForLog),
+    title: step.title,
+  };
+}
+
+function summarizeNextStepResponseForLog(response: OnboardingNextStepResponse) {
+  return {
+    can_go_back: response.can_go_back,
+    completed: response.completed ?? false,
+    next_step: summarizeOnboardingStepForLog(response.next_step),
+    profile_id: response.profile_id,
+    progress: response.progress,
+    redirect_to: response.redirect_to,
+  };
+}
+
+export function normalizeStepAnswers(
+  step: OnboardingStep,
+  answers: OnboardingAnswers
+) {
+  const normalizedAnswers: OnboardingAnswers = {};
+  const visibleQuestions = getVisibleQuestions(step, answers);
+
+  for (const question of visibleQuestions) {
+    if (question.id in answers) {
+      const value = getQuestionValue(question, answers);
+      const linkedInSlugKind = getLinkedInSlugKindForQuestion(question);
+
+      normalizedAnswers[question.id] =
+        linkedInSlugKind && typeof value === 'string'
+          ? composeLinkedInUrl(value, linkedInSlugKind)
+          : value;
+    }
+  }
+
+  return normalizedAnswers;
 }
 
 function hasValue(question: OnboardingQuestion, value: OnboardingAnswerValue) {
@@ -130,11 +305,18 @@ function isValidEmail(value: string) {
 
 function isValidUrl(value: string) {
   try {
-    const url = new URL(value);
+    const url = new URL(hasUrlScheme(value) ? value : `https://${value}`);
     return url.protocol === 'http:' || url.protocol === 'https:';
   } catch {
     return false;
   }
+}
+
+function shouldSkipUrlValidation(question: OnboardingQuestion) {
+  return (
+    shouldAcceptSocialHandle(question) ||
+    getLinkedInSlugKindForQuestion(question) !== null
+  );
 }
 
 function isValidDate(value: string) {
@@ -193,11 +375,31 @@ export function validateStepAnswers(
       continue;
     }
 
-    if (question.type === 'url' && typeof value === 'string' && !isValidUrl(value)) {
+    const linkedInSlugKind = getLinkedInSlugKindForQuestion(question);
+
+    if (linkedInSlugKind && typeof value === 'string' && !isValidLinkedInSlug(value)) {
       errors[question.id] = getMessage(
         locale,
-        'Enter a valid URL that starts with http:// or https://.',
-        'Masukkan URL valid yang diawali http:// atau https://.'
+        linkedInSlugKind === 'profile'
+          ? 'Paste your LinkedIn profile link, like linkedin.com/in/your-name.'
+          : 'Paste your LinkedIn company link, like linkedin.com/company/your-company.',
+        linkedInSlugKind === 'profile'
+          ? 'Tempel link profil LinkedIn kamu, contoh linkedin.com/in/nama-kamu.'
+          : 'Tempel link company LinkedIn, contoh linkedin.com/company/nama-company.'
+      );
+      continue;
+    }
+
+    if (
+      question.type === 'url' &&
+      typeof value === 'string' &&
+      !shouldSkipUrlValidation(question) &&
+      !isValidUrl(value)
+    ) {
+      errors[question.id] = getMessage(
+        locale,
+        'Enter a valid website or URL.',
+        'Masukkan website atau URL yang valid.'
       );
       continue;
     }
@@ -359,11 +561,27 @@ export async function submitOnboardingAnswers(
   payload: OnboardingAnswerPayload,
   locale: OnboardingLocale
 ): Promise<OnboardingNextStepResponse> {
-  return apiFetch<OnboardingNextStepResponse>(ONBOARDING_API.SUBMIT_ANSWER(sessionId), {
+  const response = await apiFetch<OnboardingNextStepResponse>(ONBOARDING_API.SUBMIT_ANSWER(sessionId), {
     body: payload as unknown as BodyInit,
     headers: localeHeaders(locale),
     method: 'POST',
   });
+
+  console.log(
+    '[onboarding_test] submit answer response',
+    JSON.stringify(
+      {
+        locale,
+        payload,
+        response: summarizeNextStepResponseForLog(response),
+        sessionId,
+      },
+      null,
+      2
+    )
+  );
+
+  return response;
 }
 
 export async function goBackOnboardingSession(
@@ -375,4 +593,29 @@ export async function goBackOnboardingSession(
     headers: localeHeaders(locale),
     method: 'POST',
   });
+}
+
+export async function searchOnboardingOptions({
+  locale,
+  query,
+  questionId,
+  signal,
+}: {
+  locale: OnboardingLocale;
+  query: string;
+  questionId: string;
+  signal?: AbortSignal;
+}): Promise<OnboardingOptionsSearchResponse> {
+  const params = new URLSearchParams({
+    q: query,
+    question_id: questionId,
+  });
+
+  return apiFetch<OnboardingOptionsSearchResponse>(
+    `${ONBOARDING_API.OPTIONS_SEARCH}?${params.toString()}`,
+    {
+      headers: localeHeaders(locale),
+      signal,
+    }
+  );
 }

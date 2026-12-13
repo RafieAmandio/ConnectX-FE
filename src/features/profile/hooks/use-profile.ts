@@ -7,12 +7,14 @@ import {
   activateMyAccount,
   fetchMyProfile,
   fetchProfileOptions,
+  fetchUserProfile,
   pauseMyAccount,
   PROFILE_API,
   requestMyAccountDeletion,
   updateMyProfile,
   updateProfileLocation,
   updateStartupProfile,
+  uploadProfileImage,
 } from '../services/profile-service';
 import type {
   MyProfileResponse,
@@ -41,32 +43,43 @@ function mergeProfileResponse(
 ): MyProfileResponse {
   return {
     ...baseResponse,
+    ...updateResponse,
     message: updateResponse.message,
     success: updateResponse.success,
     data: {
       ...baseResponse.data,
-      id: updateResponse.data.id,
-      name: updateResponse.data.name,
-      headline: updateResponse.data.headline,
-      photoUrl: updateResponse.data.photoUrl,
-      location: updateResponse.data.location,
-      sections: {
-        ...baseResponse.data.sections,
-        about: updateResponse.data.sections.about,
-        education: updateResponse.data.sections.education ?? baseResponse.data.sections.education,
-        experience: updateResponse.data.sections.experience ?? baseResponse.data.sections.experience,
-        personalityAndHobbies:
-          updateResponse.data.sections.personalityAndHobbies ?? baseResponse.data.sections.personalityAndHobbies,
+      ...updateResponse.data,
+      talent: {
+        ...baseResponse.data.talent,
+        ...updateResponse.data.talent,
+        sections: {
+          ...baseResponse.data.talent.sections,
+          ...updateResponse.data.talent.sections,
+          about: updateResponse.data.talent.sections.about,
+          education: updateResponse.data.talent.sections.education ?? baseResponse.data.talent.sections.education,
+          experience: updateResponse.data.talent.sections.experience ?? baseResponse.data.talent.sections.experience,
+          personalityAndHobbies:
+            updateResponse.data.talent.sections.personalityAndHobbies ??
+            baseResponse.data.talent.sections.personalityAndHobbies,
+        },
       },
-      updatedAt: updateResponse.data.updatedAt,
     },
   };
 }
 
-export function useMyProfile() {
+export function useMyProfile(options: { refetchInterval?: number | false } = {}) {
   return useQuery({
     ...createApiQueryOptions<MyProfileResponse>(profileQueryKeys.me, PROFILE_API.ME),
     queryFn: fetchMyProfile,
+    refetchInterval: options.refetchInterval,
+  });
+}
+
+export function useUserProfile(userId: string | undefined) {
+  return useQuery({
+    enabled: Boolean(userId),
+    queryFn: () => fetchUserProfile(userId!),
+    queryKey: ['profile', 'user', userId],
   });
 }
 
@@ -89,8 +102,17 @@ export function useUpdateMyProfile() {
         return mergeProfileResponse(baseResponse, response);
       });
 
-      await queryClient.invalidateQueries({ queryKey: profileQueryKeys.me });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: profileQueryKeys.me }),
+        queryClient.invalidateQueries({ queryKey: ['team'] }),
+      ]);
     },
+  });
+}
+
+export function useUploadProfileImage() {
+  return useMutation({
+    mutationFn: uploadProfileImage,
   });
 }
 
@@ -111,7 +133,11 @@ export function useUpdateStartupProfile() {
   return useMutation({
     mutationFn: updateStartupProfile,
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: profileQueryKeys.me });
+      // Team Overview shows the startup's name, logo and roles, so it must refetch too.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: profileQueryKeys.me }),
+        queryClient.invalidateQueries({ queryKey: ['team'] }),
+      ]);
     },
   });
 }

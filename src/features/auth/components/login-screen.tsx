@@ -4,14 +4,14 @@ import React from 'react';
 import {
   ActivityIndicator,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView, KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown, FadeInUp } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppText } from '@shared/components';
 import { ApiError } from '@shared/services/api';
@@ -19,11 +19,13 @@ import { cn } from '@shared/utils/cn';
 
 import { useAuth } from '../hooks/use-auth';
 import { useFcmToken } from '../hooks/use-fcm-token';
+import { isAppleSignInCanceled, isAppleSignInAvailable } from '../services/apple-auth-service';
+import { isSignInCanceled } from '../services/sign-in-canceled';
 import { getRouteForAuthPhase } from '../utils/auth-routing';
 import { getEmailError, getPasswordError } from '../utils/auth-validation';
 
 const CANVAS_BG = '#212121';
-const ACCENT = '#FF9A3E';
+const ACCENT = '#FF9836';
 const FIELD_BG = '#292929';
 const FIELD_BORDER = '#383838';
 const TEXT_MUTED = '#98A2B3';
@@ -156,8 +158,16 @@ function CheckBox({ checked }: { checked: boolean }) {
 
 export function LoginScreen() {
   const router = useRouter();
-  const { authPhase, isHydrated, login, session, signInWithGoogle, signInWithLinkedIn } =
-    useAuth();
+  const insets = useSafeAreaInsets();
+  const {
+    authPhase,
+    isHydrated,
+    login,
+    session,
+    signInWithApple,
+    signInWithGoogle,
+    signInWithLinkedIn,
+  } = useAuth();
   const searchParams = useLocalSearchParams<{
     linkedin_error?: string | string[];
     linkedin_message?: string | string[];
@@ -171,8 +181,12 @@ export function LoginScreen() {
   const [showPassword, setShowPassword] = React.useState(false);
   const [rememberMe, setRememberMe] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [isAppleAvailable, setIsAppleAvailable] = React.useState(false);
+  const [isAppleSubmitting, setIsAppleSubmitting] = React.useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = React.useState(false);
   const [isLinkedInSubmitting, setIsLinkedInSubmitting] = React.useState(false);
+  const isAnySubmitting =
+    isSubmitting || isAppleSubmitting || isGoogleSubmitting || isLinkedInSubmitting;
   const linkedInErrorMessage = React.useMemo(
     () =>
       getSingleSearchParam(searchParams.linkedin_message) ??
@@ -196,6 +210,32 @@ export function LoginScreen() {
     });
   }, [linkedInErrorMessage, router]);
 
+  React.useEffect(() => {
+    let isActive = true;
+
+    if (process.env.EXPO_OS !== 'ios') {
+      return () => {
+        isActive = false;
+      };
+    }
+
+    void isAppleSignInAvailable()
+      .then((isAvailable) => {
+        if (isActive) {
+          setIsAppleAvailable(isAvailable);
+        }
+      })
+      .catch(() => {
+        if (isActive) {
+          setIsAppleAvailable(false);
+        }
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, []);
+
   if (!isHydrated) {
     return null;
   }
@@ -203,6 +243,10 @@ export function LoginScreen() {
   if (session) {
     return <Redirect href={getRouteForAuthPhase(authPhase)} />;
   }
+
+  const handlePreviewNewOnboarding = () => {
+    router.push('/onboarding-new?mode=preview' as never);
+  };
 
   const handleLogin = async () => {
     const nextEmailError = getEmailError(email);
@@ -250,7 +294,7 @@ export function LoginScreen() {
   };
 
   const handleGoogleLogin = async () => {
-    if (isGoogleSubmitting || isLinkedInSubmitting || isSubmitting) {
+    if (isAnySubmitting) {
       return;
     }
 
@@ -265,6 +309,9 @@ export function LoginScreen() {
       });
       router.replace(getRouteForAuthPhase(result.session.authPhase));
     } catch (error) {
+      if (isSignInCanceled(error)) {
+        return;
+      }
       setStatusMessage(
         error instanceof Error ? error.message : 'Google Sign-In failed. Please try again.'
       );
@@ -274,7 +321,7 @@ export function LoginScreen() {
   };
 
   const handleLinkedInLogin = async () => {
-    if (isLinkedInSubmitting || isGoogleSubmitting || isSubmitting) {
+    if (isAnySubmitting) {
       return;
     }
 
@@ -289,6 +336,9 @@ export function LoginScreen() {
       });
       router.replace(getRouteForAuthPhase(result.session.authPhase));
     } catch (error) {
+      if (isSignInCanceled(error)) {
+        return;
+      }
       setStatusMessage(
         error instanceof Error ? error.message : 'LinkedIn Sign-In failed. Please try again.'
       );
@@ -297,21 +347,47 @@ export function LoginScreen() {
     }
   };
 
+  const handleAppleLogin = async () => {
+    if (!isAppleAvailable || isAnySubmitting) {
+      return;
+    }
+
+    setEmailError(null);
+    setPasswordError(null);
+    setStatusMessage(null);
+    setIsAppleSubmitting(true);
+
+    try {
+      const result = await signInWithApple({
+        fcmToken,
+      });
+      router.replace(getRouteForAuthPhase(result.session.authPhase));
+    } catch (error) {
+      if (!isAppleSignInCanceled(error)) {
+        setStatusMessage(
+          error instanceof Error ? error.message : 'Apple Sign-In failed. Please try again.'
+        );
+      }
+    } finally {
+      setIsAppleSubmitting(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       className="flex-1"
       style={{ backgroundColor: CANVAS_BG }}>
       <Stack.Screen options={{ headerShown: false }} />
       <Pressable className="flex-1" onPress={Keyboard.dismiss} accessible={false}>
-        <ScrollView
+        <KeyboardAwareScrollView bottomOffset={24}
           className="flex-1"
           contentContainerStyle={{
             flexGrow: 1,
             justifyContent: 'space-between',
             paddingHorizontal: 24,
             paddingTop: 88,
-            paddingBottom: 40,
+            paddingBottom: Math.max(insets.bottom + 24, 40),
             gap: 32,
           }}
           keyboardShouldPersistTaps="handled">
@@ -322,11 +398,11 @@ export function LoginScreen() {
               <AppText
                 variant="hero"
                 className="text-[34px] leading-[40px]"
-                style={{ color: ACCENT }}>
-                Get Started now
+                style={{ color: 'white' }}>
+                Get Started Now
               </AppText>
               <AppText className="text-[14px] leading-[20px] text-text-muted">
-                Create an account or log in to continue.
+                Create an account or log in to explore ConnectX.
               </AppText>
             </Animated.View>
 
@@ -386,7 +462,7 @@ export function LoginScreen() {
                   <AppText
                     variant="bodyStrong"
                     className="text-[13px]"
-                    style={{ color: ACCENT }}>
+                    style={{ color: 'ACCENT' }}>
                     Forgot Password?
                   </AppText>
                 </Pressable>
@@ -410,7 +486,7 @@ export function LoginScreen() {
                     />
                   </View>
                   <SocialCta
-                    disabled={isSubmitting || isGoogleSubmitting || isLinkedInSubmitting}
+                    disabled={isAnySubmitting}
                     icon={
                       isGoogleSubmitting ? (
                         <ActivityIndicator color="#FFFFFF" />
@@ -422,7 +498,7 @@ export function LoginScreen() {
                     onPress={handleGoogleLogin}
                   />
                   <SocialCta
-                    disabled={isSubmitting || isGoogleSubmitting || isLinkedInSubmitting}
+                    disabled={isAnySubmitting}
                     icon={
                       isLinkedInSubmitting ? (
                         <ActivityIndicator color="#FFFFFF" />
@@ -433,6 +509,20 @@ export function LoginScreen() {
                     label="Sign in with LinkedIn"
                     onPress={handleLinkedInLogin}
                   />
+                  {isAppleAvailable ? (
+                    <SocialCta
+                      disabled={isAnySubmitting}
+                      icon={
+                        isAppleSubmitting ? (
+                          <ActivityIndicator color="#FFFFFF" />
+                        ) : (
+                          <Ionicons color="#FFFFFF" name="logo-apple" size={20} />
+                        )
+                      }
+                      label="Sign in with Apple"
+                      onPress={handleAppleLogin}
+                    />
+                  ) : null}
                 </>
               ) : null}
             </Animated.View>
@@ -446,11 +536,11 @@ export function LoginScreen() {
             ) : null}
 
             <Pressable
-              disabled={isSubmitting || isGoogleSubmitting || isLinkedInSubmitting}
+              disabled={isAnySubmitting}
               onPress={handleLogin}
               className={cn(
                 'h-14 flex-row items-center justify-center gap-3 rounded-[18px]',
-                (isSubmitting || isGoogleSubmitting || isLinkedInSubmitting) && 'opacity-50'
+                isAnySubmitting && 'opacity-50'
               )}
               style={{ backgroundColor: ACCENT, borderCurve: 'continuous' }}
               android_ripple={{ color: 'rgba(0,0,0,0.12)' }}>
@@ -459,6 +549,20 @@ export function LoginScreen() {
               </AppText>
               <AntDesign color="#1A1208" name="arrow-right" size={18} />
             </Pressable>
+
+            {/* <Pressable
+              onPress={handlePreviewNewOnboarding}
+              className="h-12 flex-row items-center justify-center gap-2 rounded-[16px] border"
+              style={{
+                backgroundColor: FIELD_BG,
+                borderColor: FIELD_BORDER,
+                borderCurve: 'continuous',
+              }}>
+              <AntDesign color={ACCENT} name="eye" size={17} />
+              <AppText variant="bodyStrong" className="text-[14px] text-white">
+                Preview new onboarding
+              </AppText>
+            </Pressable> */}
 
             <View className="flex-row items-center justify-center gap-2">
               <AppText className="text-[14px] text-text-muted">
@@ -474,7 +578,7 @@ export function LoginScreen() {
               </Pressable>
             </View>
           </Animated.View>
-        </ScrollView>
+        </KeyboardAwareScrollView>
       </Pressable>
     </KeyboardAvoidingView>
   );

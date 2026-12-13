@@ -53,6 +53,7 @@ export type OnboardingQuestionType =
   | 'number'
   | 'date'
   | 'email'
+  | 'file_upload'
   | 'url'
   | 'phone'
   | 'single_select_card'
@@ -126,6 +127,7 @@ export type OnboardingQuestion = {
   meta?: OnboardingQuestionMeta | null;
   options?: OnboardingOption[];
   placeholder?: string | null;
+  previous_answer?: OnboardingAnswerValue;
   required: boolean;
   sub_label?: string | null;
   type: OnboardingQuestionType;
@@ -159,6 +161,7 @@ export type OnboardingStartParams = {
 };
 
 export type OnboardingStartResponse = {
+  can_go_back?: boolean;
   current_step: OnboardingStep;
   session_id: string;
   status: 'in_progress';
@@ -209,12 +212,17 @@ export type OnboardingSessionResponse = {
 };
 
 export type OnboardingBackResponse = {
+  can_go_back?: boolean;
   current_step?: OnboardingStep | null;
   previous_step?: OnboardingStep | null;
   progress?: {
     current: number;
     total: number;
   };
+};
+
+export type OnboardingOptionsSearchResponse = {
+  options: OnboardingOption[];
 };
 
 export type LocalizedOnboardingOption = Omit<OnboardingOption, 'group' | 'label' | 'sub_label'> & {

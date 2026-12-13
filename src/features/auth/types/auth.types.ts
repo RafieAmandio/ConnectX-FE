@@ -1,5 +1,7 @@
+import type { DiscoveryMode } from '@features/home/types/discovery.types';
+
 export type AuthMethod = 'email' | 'google' | 'linkedin' | 'apple' | 'developer-bypass';
-export type OAuthAuthMethod = Extract<AuthMethod, 'google' | 'linkedin'>;
+export type OAuthAuthMethod = Extract<AuthMethod, 'google' | 'linkedin' | 'apple'>;
 
 export type AuthPhase =
   | 'signed_out'
@@ -12,6 +14,7 @@ export type AuthPhase =
 export type AuthNextStep =
   | 'LOGIN_SUCCESS'
   | 'NEED_LOGIN_OTP'
+  | 'NEED_ONBOARDING'
   | 'NEED_EMAIL_VERIFICATION'
   | 'NEED_WHATSAPP_VERIFICATION'
   | 'NEED_EMAIL_OTP'
@@ -29,8 +32,22 @@ export type AuthUser = {
   is_onboarded: boolean | null;
 };
 
+export type AuthPremiumState = {
+  boost: number;
+  spotlight: number;
+  isPremium: boolean;
+};
+
+export type DiscoverySide = 'startup' | 'talent';
+
 export type AuthSession = {
   authPhase: AuthPhase;
+  authSessionSyncedAt?: string | null;
+  authSessionSource?: 'api' | 'mock' | null;
+  defaultDiscoveryMode?: DiscoveryMode | null;
+  /** The side the person acts in now, and the sides they have onboarded for (#156). */
+  activeMode?: DiscoverySide | null;
+  availableModes?: DiscoverySide[];
   displayName: string;
   email: string;
   emailOtpCode?: string | null;
@@ -45,6 +62,7 @@ export type AuthSession = {
   method: AuthMethod;
   onboardingCompletedAt?: string | null;
   pendingWhatsappNumber?: string | null;
+  premium?: AuthPremiumState;
   shouldAutoSendEmailOtp?: boolean;
   shouldAutoSendLoginOtp?: boolean;
   user: AuthUser | null;
@@ -67,6 +85,20 @@ export type AuthSuccessResponse = AuthSupabaseSessionPayload & {
   status: 'success';
   token: string;
   token_type: string;
+};
+
+export type AuthSessionResponse = {
+  status: 'success';
+  message: string;
+  data: {
+    user: AuthUser;
+    discovery_preferences: {
+      default_discovery_mode: DiscoveryMode | null;
+      active_mode?: DiscoverySide | null;
+      available_modes?: DiscoverySide[];
+    };
+    premium: AuthPremiumState;
+  };
 };
 
 export type RegisterPayload = {
@@ -107,20 +139,36 @@ export type GoogleAuthResult = {
   displayName: string;
   provider: 'google';
   accessToken: string;
+  firebaseIdToken: string;
+  googleAccessToken: string | null;
   idToken: string | null;
   fcmToken: string | null;
   userId: string;
 };
 
+export type AppleAuthResult = {
+  authorizationCode: string | null;
+  displayName: string | null;
+  email: string | null;
+  familyName: string | null;
+  givenName: string | null;
+  identityToken: string;
+  middleName: string | null;
+  nonce: string;
+  provider: 'apple';
+  userId: string;
+};
+
 export type LinkedInCallbackNextStep = Extract<
   AuthNextStep,
-  'LOGIN_SUCCESS' | 'NEED_WHATSAPP_VERIFICATION'
+  'LOGIN_SUCCESS' | 'NEED_ONBOARDING' | 'NEED_WHATSAPP_VERIFICATION'
 >;
 
 export type LinkedInAuthResult = {
   provider: 'linkedin';
   token: string;
   nextStep: LinkedInCallbackNextStep;
+  isOnboarded?: boolean | null;
   supabaseToken?: string | null;
 };
 
@@ -139,6 +187,17 @@ export type LoginPasswordSuccessResponse = {
   token?: string | null;
   token_type?: string | null;
 } & AuthSupabaseSessionPayload;
+
+export type AuthTokenRefreshResponse = {
+  data: {
+    user: AuthUser;
+  };
+  message: string;
+  next_step: 'TOKEN_REFRESHED';
+  status: 'success';
+  token: string;
+  token_type: string;
+};
 
 export type LoginOtpMessageResponse = {
   data: [];
@@ -184,6 +243,8 @@ export type WhatsappOtpMessageResponse = {
   next_step: 'NEED_WHATSAPP_VERIFICATION';
   status: 'success';
 };
+
+export type WhatsappOtpSuccessResponse = WhatsappOtpMessageResponse | AuthSuccessResponse;
 
 export type WhatsappOtpErrorResponse = {
   errors: {

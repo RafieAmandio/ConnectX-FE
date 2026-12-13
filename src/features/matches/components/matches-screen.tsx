@@ -2,14 +2,24 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { Stack, useRouter } from 'expo-router';
 import React from 'react';
-import { Alert, Pressable, ScrollView, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
+import Animated, {
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { DiscoveryOnboardingRequiredSheet } from '@features/home/components/discovery-onboarding-required-sheet';
+import { useDiscoveryOnboardingRequiredHandler } from '@features/home/hooks/use-discovery-onboarding-required-handler';
 import { REVENUECAT_OFFERING_IDS, useRevenueCat } from '@features/revenuecat';
+import { ApiError } from '@shared/services/api';
 import { AppCard, AppText, AppTopBar } from '@shared/components';
+import { useLocale, useTranslation, type AppLocale } from '@shared/localization';
 
 import { useActivateSpotlight, useMatchesList } from '../hooks/use-matches';
-import { isMatchesListMockEnabled } from '../services/matches-service';
 import {
   isSpotlightAlreadyActiveError,
   isSpotlightRequiresCreditError,
@@ -21,8 +31,148 @@ type SpotlightBannerState = {
   title: string;
   tone: 'default' | 'success' | 'warning';
 };
+type TFunction = ReturnType<typeof useTranslation>;
 
-function formatSpotlightTimestamp(value: string | null) {
+function withAlpha(hexColor: string, alpha: number) {
+  const normalized = hexColor.replace('#', '');
+
+  if (normalized.length !== 6) {
+    return hexColor;
+  }
+
+  const red = parseInt(normalized.slice(0, 2), 16);
+  const green = parseInt(normalized.slice(2, 4), 16);
+  const blue = parseInt(normalized.slice(4, 6), 16);
+
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+function SkeletonBlock({
+  className,
+  style,
+}: {
+  className?: string;
+  style?: React.ComponentProps<typeof Animated.View>['style'];
+}) {
+  const progress = useSharedValue(0);
+
+  React.useEffect(() => {
+    progress.value = withRepeat(withTiming(1, { duration: 920 }), -1, true);
+  }, [progress]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0, 1], [0.42, 0.86]),
+  }));
+
+  return (
+    <Animated.View
+      className={className}
+      style={[{ backgroundColor: withAlpha('#FFFFFF', 0.12) }, animatedStyle, style]}
+    />
+  );
+}
+
+function LikesYouSkeletonCard({ highlighted = false }: { highlighted?: boolean }) {
+  return (
+    <View
+      className="h-[160px] flex-1 overflow-hidden rounded-[24px] border p-3"
+      style={{
+        backgroundColor: highlighted ? '#30291F' : '#2B2B2D',
+        borderColor: highlighted ? '#5E5037' : '#3F3D3A',
+      }}>
+      <SkeletonBlock
+        className="flex-1 rounded-[18px]"
+        style={{ backgroundColor: highlighted ? withAlpha('#FF9A3E', 0.2) : withAlpha('#FFFFFF', 0.1) }}
+      />
+      <View className="mt-3 gap-2">
+        <SkeletonBlock className="h-3.5 w-[72%] rounded-full" />
+        <SkeletonBlock className="h-3 w-[90%] rounded-full" />
+      </View>
+    </View>
+  );
+}
+
+function MatchRowSkeleton() {
+  return (
+    <AppCard
+      className="rounded-[20px] border-[#414141] bg-[#2E2C2B] px-4 py-3.5"
+      style={{ shadowColor: 'transparent' }}>
+      <View className="flex-row items-center gap-3">
+        <SkeletonBlock
+          className="h-[56px] w-[56px] rounded-full"
+          style={{ backgroundColor: withAlpha('#FF9A3E', 0.18) }}
+        />
+
+        <View className="flex-1 gap-2">
+          <SkeletonBlock className="h-5 w-[48%] rounded-full" />
+          <SkeletonBlock className="h-3.5 w-[88%] rounded-full" />
+          <SkeletonBlock className="h-3.5 w-24 rounded-full" style={{ backgroundColor: withAlpha('#FFD33D', 0.2) }} />
+        </View>
+
+        <View className="ml-1 flex-row items-center gap-2">
+          <SkeletonBlock className="h-10 w-10 rounded-full" />
+          <SkeletonBlock className="h-10 w-10 rounded-full" />
+        </View>
+      </View>
+    </AppCard>
+  );
+}
+
+function MatchesSkeleton() {
+  const t = useTranslation();
+
+  return (
+    <View className="gap-8" accessibilityLabel={t('matches.loadingAccessibility')}>
+      <View className="gap-4">
+        <View className="flex-row items-center justify-between">
+          <View className="flex-row items-center gap-3">
+            <SkeletonBlock
+              className="h-8 w-8 rounded-full"
+              style={{ backgroundColor: withAlpha('#FF9F3F', 0.2) }}
+            />
+            <SkeletonBlock className="h-5 w-44 rounded-full" />
+          </View>
+
+          <SkeletonBlock
+            className="h-9 w-24 rounded-full"
+            style={{ backgroundColor: withAlpha('#FF9A3E', 0.2) }}
+          />
+        </View>
+
+        <View className="flex-row gap-4">
+          <LikesYouSkeletonCard highlighted />
+          <LikesYouSkeletonCard />
+          <LikesYouSkeletonCard />
+        </View>
+
+        <View
+          className="flex-row items-center justify-center gap-3 rounded-[24px] border px-6 py-5"
+          style={{ backgroundColor: '#352D1F', borderColor: '#6F5525' }}>
+          <SkeletonBlock
+            className="h-6 w-6 rounded-full"
+            style={{ backgroundColor: withAlpha('#FFD33D', 0.24) }}
+          />
+          <SkeletonBlock className="h-5 w-52 rounded-full" style={{ backgroundColor: withAlpha('#FFD33D', 0.2) }} />
+        </View>
+      </View>
+
+      <View className="gap-4">
+        <View className="flex-row items-center justify-between">
+          <SkeletonBlock className="h-7 w-40 rounded-full" />
+          <SkeletonBlock className="h-4 w-24 rounded-full" />
+        </View>
+
+        <View className="gap-4">
+          <MatchRowSkeleton />
+          <MatchRowSkeleton />
+          <MatchRowSkeleton />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function formatSpotlightTimestamp(value: string | null, locale: AppLocale) {
   if (!value) {
     return null;
   }
@@ -33,7 +183,7 @@ function formatSpotlightTimestamp(value: string | null) {
     return null;
   }
 
-  return date.toLocaleString([], {
+  return date.toLocaleString(locale === 'id' ? 'id-ID' : undefined, {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
@@ -67,32 +217,6 @@ function MatchAvatar({ match }: { match: MatchListItem }) {
   );
 }
 
-function LockedConnectCard({ photoUrl }: { photoUrl: string | null }) {
-  return (
-    <View className="h-[160px] flex-1 overflow-hidden rounded-[24px] border border-[#424242] bg-[#2B2B2D]">
-      {photoUrl ? (
-        <Image
-          blurRadius={26}
-          contentFit="cover"
-          source={{ uri: photoUrl }}
-          style={{ height: '100%', opacity: 0.8, width: '100%' }}
-        />
-      ) : (
-        <View className="h-full w-full bg-[#34343A]" />
-      )}
-
-      <View
-        className="absolute inset-0"
-        style={{ backgroundColor: 'rgba(24, 24, 27, 0.4)' }}
-      />
-
-      <View className="absolute inset-0 items-center justify-center">
-        <Ionicons color="#D8D1CB" name="lock-closed-outline" size={34} />
-      </View>
-    </View>
-  );
-}
-
 function LikesYouPreviewCard({
   item,
   onPress,
@@ -115,12 +239,12 @@ function LikesYouPreviewCard({
       )}
 
       <View
-        className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-10"
+        className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-2"
         style={{ backgroundColor: 'rgba(24, 24, 27, 0.58)' }}>
-        <AppText className="text-[15px] text-[#F6F2EB]" variant="bodyStrong">
+        <AppText className="text-[15px] text-[#F6F2EB]" variant="bodyStrong" numberOfLines={1}>
           {item.user.name}
         </AppText>
-        <AppText className="text-[12px] text-[#D8C6A5]">
+        <AppText className="text-[12px] text-[#D8C6A5]" numberOfLines={1}>
           {item.user.headline}
         </AppText>
       </View>
@@ -128,31 +252,78 @@ function LikesYouPreviewCard({
   );
 }
 
-function formatLikesYouCount(totalNew: number) {
-  if (totalNew <= 0) {
-    return '0 new';
-  }
+function LockedLikesYouPreviewCard({ item }: { item: LikesYouListItem }) {
+  return (
+    <View className="h-[160px] flex-1 overflow-hidden rounded-[24px] border border-[#424242] bg-[#2B2B2D]">
+      {item.user.photoUrl ? (
+        <Image
+          blurRadius={26}
+          contentFit="cover"
+          source={{ uri: item.user.photoUrl }}
+          style={{ height: '100%', opacity: 0.82, width: '100%' }}
+        />
+      ) : (
+        <View className="h-full w-full bg-[#34343A]" />
+      )}
 
-  return `${totalNew} new`;
+      <View
+        className="absolute inset-0"
+        style={{ backgroundColor: 'rgba(24, 24, 27, 0.48)' }}
+      />
+
+      <View className="absolute inset-0 items-center justify-center">
+        <View className="h-12 w-12 items-center justify-center rounded-full bg-[#242424]/80">
+          <Ionicons color="#D8D1CB" name="lock-closed-outline" size={26} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function MysteryLikesYouPreviewCard() {
+  return (
+    <View className="h-[160px] flex-1 items-center justify-center overflow-hidden rounded-[24px] border border-[#3F3D3A] bg-[#2A2927]">
+      <View className="h-14 w-14 items-center justify-center rounded-full border border-[#5A554E] bg-[#33302E]">
+        <AppText className="text-[30px] leading-[36px] text-[#9F9C99]" variant="title">
+          ?
+        </AppText>
+      </View>
+    </View>
+  );
+}
+
+function formatLikesYouCount(totalNew: number, t: TFunction) {
+  return totalNew > 100 ? t('matches.likesCountMax') : t('matches.likesCount', { count: Math.max(totalNew, 0) });
 }
 
 function MatchRow({
   match,
   onOpenAnalysis,
   onOpenChat,
+  onOpenProfile,
 }: {
   match: MatchListItem;
   onOpenAnalysis: () => void;
   onOpenChat: () => void;
+  onOpenProfile?: () => void;
 }) {
+  const t = useTranslation();
   const canChat = match.actions.canChat && Boolean(match.conversationId);
-  const expiresLabel = match.expiresInDays > 0 ? `Expires in ${match.expiresInDays} days` : 'Expires today';
+  const expiresLabel =
+    match.expiresInDays > 0
+      ? t('matches.expiresInDays', { count: match.expiresInDays })
+      : t('matches.expiresToday');
 
   return (
     <AppCard
       className="rounded-[20px] border-[#414141] bg-[#2E2C2B] px-4 py-3.5"
       style={{ shadowColor: 'transparent' }}>
       <View className="flex-row items-center gap-3">
+        <Pressable
+          accessibilityRole="button"
+          className="min-w-0 flex-1 flex-row items-center gap-3 active:opacity-80"
+          disabled={!onOpenProfile}
+          onPress={onOpenProfile}>
         <MatchAvatar match={match} />
 
         <View className="flex-1 gap-0.5">
@@ -167,6 +338,7 @@ function MatchRow({
             <AppText className="text-[12px] font-semibold text-[#FFD33D]">{expiresLabel}</AppText>
           </View>
         </View>
+        </Pressable>
 
         <View className="ml-1 flex-row items-center gap-1">
           <Pressable
@@ -193,50 +365,43 @@ function MatchRow({
 export function MatchesScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { presentPaywallForOffering, presentPaywallIfNeeded, supported } = useRevenueCat();
+  const { locale } = useLocale();
+  const t = useTranslation();
+  const {
+    presentPaywallForOffering,
+    supported,
+  } = useRevenueCat();
   const matchesQuery = useMatchesList({ limit: 10, page: 1, status: 'active' });
-  const usingMockMatches = isMatchesListMockEnabled();
+  const { handleOnboardingRequired, onboardingRequiredSheetProps } =
+    useDiscoveryOnboardingRequiredHandler();
   const spotlightActivation = useActivateSpotlight();
   const [spotlightBanner, setSpotlightBanner] = React.useState<SpotlightBannerState | null>(null);
   const [spotlightEndsAt, setSpotlightEndsAt] = React.useState<string | null>(null);
-  const [likesYouBanner, setLikesYouBanner] = React.useState<SpotlightBannerState | null>(null);
 
   const responseData = matchesQuery.data?.data;
   const matches = responseData?.items ?? [];
   const likesYou = responseData?.likesYou?.items ?? [];
-  const likesYouLocked = responseData?.likesYou?.locked
+  const likesYouLocked = Boolean(responseData?.likesYou?.locked);
   const likesYouCount = responseData?.likesYou?.totalNew ?? likesYou.length;
   const likesYouPreviewItems = Array.from({ length: 3 }, (_, index) => likesYou[index] ?? null);
-  const matchCountLabel = `${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`;
-  const likesYouCountLabel = formatLikesYouCount(likesYouCount);
-  const spotlightEndsAtLabel = formatSpotlightTimestamp(spotlightEndsAt);
+  const matchCountLabel = t(
+    matches.length === 1 ? 'matches.connectionSingular' : 'matches.connectionPlural',
+    { count: matches.length }
+  );
+  const likesYouCountLabel = formatLikesYouCount(likesYouCount, t);
+  const spotlightEndsAtLabel = formatSpotlightTimestamp(spotlightEndsAt, locale);
 
-  const maybePresentLikesYouPaywall = React.useCallback(async () => {
-    if (!supported) {
-      setLikesYouBanner({
-        detail: 'Likes You unlock is available in the native iOS and Android builds with ConnectX Pro.',
-        title: 'Premium unlock unavailable here',
-        tone: 'warning',
-      });
-      return;
+  React.useEffect(() => {
+    if (matchesQuery.isError) {
+      handleOnboardingRequired(matchesQuery.error);
     }
-
-    try {
-      await presentPaywallIfNeeded();
-    } catch (error) {
-      setLikesYouBanner({
-        detail: error instanceof Error ? error.message : 'Unable to open the premium paywall.',
-        title: 'Could not open premium paywall',
-        tone: 'warning',
-      });
-    }
-  }, [presentPaywallIfNeeded, supported]);
+  }, [handleOnboardingRequired, matchesQuery.error, matchesQuery.isError]);
 
   const maybePresentSpotlightPaywall = React.useCallback(async () => {
     if (!supported) {
       setSpotlightBanner({
-        detail: 'Spotlight purchases are available in the native iOS and Android builds.',
-        title: 'Spotlight credits unavailable here',
+        detail: t('matches.boostNativeDetail'),
+        title: t('matches.boostNativeTitle'),
         tone: 'warning',
       });
       return;
@@ -246,33 +411,49 @@ export function MatchesScreen() {
       await presentPaywallForOffering(REVENUECAT_OFFERING_IDS.discoveryBoosts);
     } catch (error) {
       setSpotlightBanner({
-        detail: error instanceof Error ? error.message : 'Unable to open the spotlight paywall.',
-        title: 'Could not open spotlight paywall',
+        detail: error instanceof Error ? error.message : t('matches.boostPaywallFallbackDetail'),
+        title: t('matches.boostPaywallFailedTitle'),
         tone: 'warning',
       });
     }
-  }, [presentPaywallForOffering, supported]);
+  }, [presentPaywallForOffering, supported, t]);
 
   const handleActivateSpotlight = React.useCallback(async () => {
     setSpotlightBanner(null);
 
     try {
       const response = await spotlightActivation.mutateAsync();
-      const endsAtLabel = formatSpotlightTimestamp(response.data.endsAt);
+      const endsAtLabel = formatSpotlightTimestamp(response.data.endsAt, locale);
 
       setSpotlightEndsAt(response.data.endsAt);
       setSpotlightBanner({
         detail: endsAtLabel
-          ? `You are featured until ${endsAtLabel}. ${response.data.remainingSpotlights} spotlights left.`
-          : `${response.data.remainingSpotlights} spotlights left after this activation.`,
-        title: 'Spotlight is live',
+          ? t('matches.boostLiveUntil', {
+            count: response.data.remainingSpotlights,
+            time: endsAtLabel,
+          })
+          : t('matches.boostLiveRemaining', { count: response.data.remainingSpotlights }),
+        title: t('matches.boostLiveTitle'),
         tone: 'success',
       });
     } catch (error) {
+      // Spotlight is Pro only (403 PREMIUM_REQUIRED): open the Pro upgrade instead of an error banner.
+      if (
+        error instanceof ApiError &&
+        (error.payload as { error?: { code?: string } } | null)?.error?.code === 'PREMIUM_REQUIRED'
+      ) {
+        if (supported) {
+          await presentPaywallForOffering(REVENUECAT_OFFERING_IDS.connectXPro).catch(() => undefined);
+        } else {
+          setSpotlightBanner({ detail: error.message, title: t('matches.boostActivationFailedTitle'), tone: 'warning' });
+        }
+        return;
+      }
+
       if (isSpotlightRequiresCreditError(error)) {
         setSpotlightBanner({
-          detail: 'Buy a spotlight credit to activate your profile now.',
-          title: 'No spotlight credits remaining',
+          detail: t('matches.noBoostCreditsDetail'),
+          title: t('matches.noBoostCreditsTitle'),
           tone: 'warning',
         });
         await maybePresentSpotlightPaywall();
@@ -282,48 +463,31 @@ export function MatchesScreen() {
       if (isSpotlightAlreadyActiveError(error)) {
         const details = error.payload.error.details;
         const nextEligibleLabel =
-          formatSpotlightTimestamp(details.nextEligibleAt) ?? formatSpotlightTimestamp(details.endsAt);
+          formatSpotlightTimestamp(details.nextEligibleAt, locale) ??
+          formatSpotlightTimestamp(details.endsAt, locale);
 
         setSpotlightEndsAt(details.endsAt);
         setSpotlightBanner({
           detail: nextEligibleLabel
-            ? `Your spotlight is already active until ${nextEligibleLabel}.`
-            : 'Your spotlight is already active right now.',
-          title: 'Spotlight already active',
+            ? t('matches.boostAlreadyActiveUntil', { time: nextEligibleLabel })
+            : t('matches.boostAlreadyActiveNow'),
+          title: t('matches.boostAlreadyActiveTitle'),
           tone: 'default',
         });
         return;
       }
 
       setSpotlightBanner({
-        detail: error instanceof Error ? error.message : 'Unable to activate spotlight right now.',
-        title: 'Spotlight activation failed',
+        detail: error instanceof Error ? error.message : t('matches.boostActivationFailedDetail'),
+        title: t('matches.boostActivationFailedTitle'),
         tone: 'warning',
       });
     }
-  }, [maybePresentSpotlightPaywall, spotlightActivation]);
+  }, [locale, maybePresentSpotlightPaywall, presentPaywallForOffering, spotlightActivation, supported, t]);
 
-  const handleLikesYouPress = React.useCallback(
-    async (item: LikesYouListItem) => {
-      setLikesYouBanner(null);
-
-      if (likesYouLocked) {
-        setLikesYouBanner({
-          detail: 'Upgrade to ConnectX Pro to reveal who liked you.',
-          title: 'Likes You is locked',
-          tone: 'warning',
-        });
-        await maybePresentLikesYouPaywall();
-        return;
-      }
-
-      Alert.alert(
-        item.user.name,
-        `${item.user.headline} · ${item.user.location}\n\nA dedicated Likes You detail route is not wired yet.`
-      );
-    },
-    [likesYouLocked, maybePresentLikesYouPaywall]
-  );
+  const handleViewConnects = React.useCallback(() => {
+    router.push('/who-liked-me' as never);
+  }, [router]);
 
   return (
     <>
@@ -334,110 +498,72 @@ export function MatchesScreen() {
           className="flex-1"
           contentContainerStyle={{ paddingBottom: insets.bottom + 36, paddingHorizontal: 16, paddingTop: 10 }}
           contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            <RefreshControl
+              onRefresh={matchesQuery.refetch}
+              refreshing={matchesQuery.isRefetching}
+              tintColor="#FF9F3F"
+            />
+          }
           showsVerticalScrollIndicator={false}>
+          {matchesQuery.isLoading ? (
+            <MatchesSkeleton />
+          ) : (
           <View className="gap-8">
             <View className="gap-4">
               <View className="flex-row items-center justify-between">
                 <View className="flex-row items-center gap-3">
                   <Ionicons color="#FF9F3F" name="heart" size={24} />
                   <AppText className="text-[18px] text-[#F1F1F1]" variant="title">
-                    Your Connects
+                    {t('matches.connectionRequestTitle')}
                   </AppText>
                 </View>
 
-                <View className="rounded-full bg-[#5A3C23] px-4 py-2">
+                <Pressable
+                  className="rounded-full bg-[#5A3C23] px-4 py-2 active:opacity-80"
+                  disabled={likesYouCount <= 0 && likesYou.length === 0}
+                  hitSlop={8}
+                  onPress={handleViewConnects}>
                   <AppText className="text-[14px] font-semibold uppercase tracking-[0.3px] text-[#FFB35E]">
                     {likesYouCountLabel}
                   </AppText>
-                </View>
+                </Pressable>
               </View>
 
               <View className="flex-row gap-4">
-                {likesYouPreviewItems.map((like, index) =>
-                  likesYouLocked ? (
-                    <LockedConnectCard
-                      key={like ? `locked-${like.likeId}` : `locked-placeholder-${index}`}
-                      photoUrl={like?.user.photoUrl ?? null}
-                    />
-                  ) : like ? (
+                {likesYouPreviewItems.map((like, index) => {
+                  if (!like) {
+                    return likesYou.length > 0 ? (
+                      <MysteryLikesYouPreviewCard key={`mystery-likes-you-${index}`} />
+                    ) : null;
+                  }
+
+                  return likesYouLocked && index > 0 ? (
+                    <LockedLikesYouPreviewCard key={`locked-likes-you-${like.likeId}`} item={like} />
+                  ) : (
                     <LikesYouPreviewCard
                       key={`likes-you-${like.likeId}`}
                       item={like}
-                      onPress={() => {
-                        void handleLikesYouPress(like);
-                      }}
+                      onPress={handleViewConnects}
                     />
-                  ) : (
-                    <View
-                      key={`likes-you-placeholder-${index}`}
-                      className="h-[160px] flex-1 rounded-[24px] border border-[#424242] bg-[#2B2B2D]"
-                    />
-                  )
-                )}
+                  );
+                })}
               </View>
 
+              {/* Nothing to view at 0 new: hide the call to action instead of leading to an empty screen. */}
+              {likesYouCount > 0 || likesYou.length > 0 ? (
               <Pressable
                 className="flex-row items-center justify-center gap-3 rounded-[24px] border px-6 py-5"
-                onPress={() => {
-                  if (likesYouLocked) {
-                    void maybePresentLikesYouPaywall();
-                    return;
-                  }
-
-                  const firstLike = likesYou[0];
-
-                  if (firstLike) {
-                    void handleLikesYouPress(firstLike);
-                  }
-                }}
+                onPress={handleViewConnects}
                 style={{ backgroundColor: '#5B4720', borderColor: '#AD8528' }}>
                 <Ionicons color="#FFD33D" name="sparkles-outline" size={22} />
                 <AppText className="text-[18px] text-[#FFD33D]" variant="subtitle">
-                  {likesYouLocked ? 'Unlock Connects' : 'View Connects'}
+                  {t('matches.viewConnectionRequest')}
                 </AppText>
               </Pressable>
-
-              {likesYouBanner ? (
-                <View
-                  className="mt-2 rounded-[18px] border px-4 py-3"
-                  style={{
-                    backgroundColor:
-                      likesYouBanner.tone === 'success'
-                        ? '#1F3025'
-                        : likesYouBanner.tone === 'warning'
-                          ? '#35281D'
-                          : '#2C2C2F',
-                    borderColor:
-                      likesYouBanner.tone === 'success'
-                        ? '#2F6E45'
-                        : likesYouBanner.tone === 'warning'
-                          ? '#8A6125'
-                          : '#454548',
-                  }}>
-                  <AppText
-                    className={
-                      likesYouBanner.tone === 'success'
-                        ? 'text-[#D8F7E3]'
-                        : likesYouBanner.tone === 'warning'
-                          ? 'text-[#FFD9A3]'
-                          : 'text-[#F1F1F1]'
-                    }
-                    variant="bodyStrong">
-                    {likesYouBanner.title}
-                  </AppText>
-                  <AppText
-                    className={
-                      likesYouBanner.tone === 'success'
-                        ? 'text-[#A7E6BE]'
-                        : likesYouBanner.tone === 'warning'
-                          ? 'text-[#E9BD82]'
-                          : 'text-[#B4B4B7]'
-                    }>
-                    {likesYouBanner.detail}
-                  </AppText>
-                </View>
               ) : null}
 
+              {/* Spotlight: 12 hours at the top of the feed, Pro only, uses 1 credit (QA Q-03). */}
               <Pressable
                 className="flex-row items-center justify-between rounded-[24px] border px-5 py-4"
                 disabled={spotlightActivation.isPending}
@@ -456,12 +582,12 @@ export function MatchesScreen() {
                   </View>
                   <View className="gap-0.5">
                     <AppText className="text-[17px] text-[#F4E3C3]" variant="bodyStrong">
-                      {spotlightActivation.isPending ? 'Activating...' : 'Activate Spotlight'}
+                      {spotlightActivation.isPending ? t('matches.spotlight.activating') : t('matches.spotlight.title')}
                     </AppText>
                     <AppText className="text-[13px] text-[#D2B98D]">
                       {spotlightEndsAtLabel
-                        ? `Active until ${spotlightEndsAtLabel}`
-                        : 'Feature your profile for 1 hour'}
+                        ? t('matches.spotlight.activeUntil', { time: spotlightEndsAtLabel })
+                        : t('matches.spotlight.detail')}
                     </AppText>
                   </View>
                 </View>
@@ -513,49 +639,23 @@ export function MatchesScreen() {
             <View className="gap-4">
               <View className="flex-row items-center justify-between">
                 <AppText className="text-[24px] text-[#F1F1F1]" variant="title">
-                  Your Matches
+                  {t('matches.yourConnectsTitle')}
                 </AppText>
                 <AppText className="text-[15px] text-[#9F9C99]">{matchCountLabel}</AppText>
               </View>
             </View>
-            {usingMockMatches ? (
-              <AppCard
-                className="rounded-[20px] border-[#5A4726] bg-[#312A1E] p-4"
-                style={{ shadowColor: 'transparent' }}>
-                <AppText className="text-[#F1F1F1]" variant="subtitle">
-                  Using development mock matches
-                </AppText>
-                <AppText className="mt-1 text-[#BBA98D]">
-                  Backend support is still in progress, so this screen is rendering the typed mock
-                  matches response in development.
-                </AppText>
-              </AppCard>
-            ) : null}
 
-            {matchesQuery.isLoading && !usingMockMatches ? (
-              <AppCard
-                className="rounded-[20px] border-[#414141] bg-[#2E2C2B] p-4"
-                style={{ shadowColor: 'transparent' }}>
-                <AppText className="text-[#F1F1F1]" variant="subtitle">
-                  Loading matches...
-                </AppText>
-                <AppText className="mt-1 text-[#9F9C99]">
-                  Pulling your latest mutual matches now.
-                </AppText>
-              </AppCard>
-            ) : null}
-
-            {matchesQuery.isError && !usingMockMatches ? (
+            {matchesQuery.isError ? (
               <AppCard
                 className="rounded-[20px] border-[#6D3A32] bg-[#332320] p-4"
                 style={{ shadowColor: 'transparent' }}>
                 <AppText className="text-[#F7DDD8]" variant="subtitle">
-                  Could not load matches
+                  {t('matches.loadErrorTitle')}
                 </AppText>
                 <AppText className="mt-1 text-[#D9A49C]">
                   {matchesQuery.error instanceof Error
                     ? matchesQuery.error.message
-                    : 'The matches request failed.'}
+                    : t('matches.loadErrorFallback')}
                 </AppText>
               </AppCard>
             ) : null}
@@ -565,10 +665,10 @@ export function MatchesScreen() {
                 className="rounded-[24px] border-[#414141] bg-[#2E2C2B] p-5"
                 style={{ shadowColor: 'transparent' }}>
                 <AppText className="text-[#F1F1F1]" variant="title">
-                  No matches yet
+                  {t('matches.emptyTitle')}
                 </AppText>
                 <AppText className="mt-1 text-[#9F9C99]">
-                  New mutual matches will show up here once they’re available.
+                  {t('matches.emptyDescription')}
                 </AppText>
               </AppCard>
             ) : null}
@@ -579,30 +679,35 @@ export function MatchesScreen() {
                   key={match.matchId}
                   match={match}
                   onOpenAnalysis={() => router.push(`/match-analysis/${match.matchId}` as never)}
+                  onOpenProfile={
+                    match.user.userId ? () => router.push(`/user/${match.user.userId}` as never) : undefined
+                  }
                   onOpenChat={() => {
                     if (!match.conversationId) {
                       console.log('[Connects] Chat tapped', {
                         conversationId: null,
-                        destination: '/chat',
+                        destination: '/chat_demo',
                         matchId: match.matchId,
                       });
-                      router.push('/chat');
+                      router.push('/chat_demo' as never);
                       return;
                     }
 
                     console.log('[Connects] Chat tapped', {
                       conversationId: match.conversationId,
-                      destination: `/conversation/${match.conversationId}`,
+                      destination: `/chat_demo/${match.conversationId}`,
                       matchId: match.matchId,
                     });
-                    router.push(`/conversation/${match.conversationId}`);
+                    router.push(`/chat_demo/${match.conversationId}` as never);
                   }}
                 />
               ))}
             </View>
           </View>
+          )}
         </ScrollView>
       </View>
+      <DiscoveryOnboardingRequiredSheet {...onboardingRequiredSheetProps} />
     </>
   );
 }

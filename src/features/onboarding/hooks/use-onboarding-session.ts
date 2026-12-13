@@ -1,11 +1,20 @@
 import React from 'react';
 
-import { getVisibleQuestions } from '../mock/registry';
+import { saveOnboardingDiscoveryPreference } from '@features/home/services/onboarding-discovery-preference';
+import { ApiError } from '@shared/services/api';
+
 import {
-  getMockOnboardingSession,
-  goBackMockOnboardingSession,
-  startMockOnboardingSession,
-  submitMockOnboardingAnswers,
+  getNextStepId,
+  getPreviousStepId,
+  getVisibleQuestions,
+  materializeStep,
+} from '../mock/registry';
+import {
+  goBackOnboardingSession,
+  normalizeStepAnswers,
+  startOnboardingSession,
+  submitOnboardingAnswers,
+  summarizeOnboardingStepForLog,
   validateStepAnswers,
 } from '../services/onboarding-session-service';
 import type {
@@ -16,7 +25,6 @@ import type {
   OnboardingNextStepResponse,
   OnboardingQuestion,
   OnboardingSessionState,
-  OnboardingStartResponse,
   OnboardingStep,
   OnboardingValidationErrorResponse,
 } from '../types/onboarding.types';
@@ -29,9 +37,26 @@ type UseOnboardingSessionParams = {
 };
 
 function isValidationErrorResponse(
-  value: OnboardingNextStepResponse | OnboardingValidationErrorResponse
+  value: unknown
 ): value is OnboardingValidationErrorResponse {
-  return 'error' in value;
+  const errors = (value as Partial<OnboardingValidationErrorResponse> | null)?.errors;
+
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    (value as Partial<OnboardingValidationErrorResponse>).error === 'validation_failed' &&
+    Boolean(errors) &&
+    typeof errors === 'object' &&
+    !Array.isArray(errors)
+  );
+}
+
+function isStepMismatchResponse(value: unknown) {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    (value as { error?: unknown }).error === 'step_mismatch'
+  );
 }
 
 function pickStepAnswers(step: OnboardingStep | null, answers: OnboardingAnswers) {
@@ -42,6 +67,8 @@ function pickStepAnswers(step: OnboardingStep | null, answers: OnboardingAnswers
   return step.questions.reduce<OnboardingAnswers>((result, question) => {
     if (question.id in answers) {
       result[question.id] = answers[question.id];
+    } else if (question.previous_answer !== undefined) {
+      result[question.id] = question.previous_answer;
     }
 
     return result;
@@ -57,6 +84,7 @@ export function useOnboardingSession({
   const [sessionId, setSessionId] = React.useState<string | null>(null);
   const [sessionState, setSessionState] = React.useState<OnboardingSessionState | null>(null);
   const [currentStep, setCurrentStep] = React.useState<OnboardingStep | null>(null);
+  const [canGoBack, setCanGoBack] = React.useState(false);
   const [allAnswers, setAllAnswers] = React.useState<OnboardingAnswers>({});
   const [draftAnswers, setDraftAnswers] = React.useState<OnboardingAnswers>({});
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
@@ -65,12 +93,17 @@ export function useOnboardingSession({
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isGoingBack, setIsGoingBack] = React.useState(false);
 
-  const hydrateFromSession = React.useCallback(
-    (nextSession: OnboardingSessionState, nextStep: OnboardingStep | null) => {
-      setSessionState(nextSession);
+  const hydrateFromStep = React.useCallback(
+    (
+      nextStep: OnboardingStep | null,
+      nextAnswers: OnboardingAnswers = {},
+      nextCanGoBack = nextStep?.can_go_back ?? false
+    ) => {
+      setSessionState(null);
       setCurrentStep(nextStep);
-      setAllAnswers(nextSession.answers);
-      setDraftAnswers(pickStepAnswers(nextStep, nextSession.answers));
+      setCanGoBack(Boolean(nextCanGoBack && nextStep && nextStep.overall_progress.current > 1));
+      setAllAnswers(nextAnswers);
+      setDraftAnswers(pickStepAnswers(nextStep, nextAnswers));
       setFieldErrors({});
     },
     []
@@ -86,15 +119,29 @@ export function useOnboardingSession({
     setStatusMessage(null);
 
     try {
-      const startResponse: OnboardingStartResponse = await startMockOnboardingSession({
+      if (mode === 'preview') {
+        const previewStep = materializeStep('step_data_diri', {}, locale);
+
+        setSessionId(`preview-${actorKey}`);
+        hydrateFromStep(previewStep, {}, false);
+        return;
+      }
+
+      const startResponse = await startOnboardingSession({
         actorKey,
         locale,
         mode,
       });
-      const sessionResponse = await getMockOnboardingSession(startResponse.session_id);
 
       setSessionId(startResponse.session_id);
-      hydrateFromSession(sessionResponse.session, sessionResponse.current_step);
+      // GET /api/v1/onboarding/sessions/:session_id does not exist yet.
+      // Use the current_step returned by POST /sessions to render the first screen.
+      // const sessionResponse = await getOnboardingSession(startResponse.session_id, locale);
+      hydrateFromStep(
+        startResponse.current_step,
+        {},
+        startResponse.can_go_back ?? startResponse.current_step.can_go_back
+      );
     } catch (error) {
       setStatusMessage(
         error instanceof Error
@@ -104,7 +151,7 @@ export function useOnboardingSession({
     } finally {
       setIsLoading(false);
     }
-  }, [actorKey, enabled, hydrateFromSession, locale, mode]);
+  }, [actorKey, enabled, hydrateFromStep, locale, mode]);
 
   React.useEffect(() => {
     void bootstrap();
@@ -171,21 +218,57 @@ export function useOnboardingSession({
       setStatusMessage(null);
 
       try {
-        const response = await submitMockOnboardingAnswers(sessionId, {
-          answers: answersOverride ?? draftAnswers,
-          step_id: currentStep.id,
-        });
+        const submittedAnswers = normalizeStepAnswers(currentStep, answersOverride ?? draftAnswers);
+        const nextAnswers = {
+          ...allAnswers,
+          ...submittedAnswers,
+        };
 
-        if (isValidationErrorResponse(response)) {
-          setFieldErrors(response.errors);
+        if (mode === 'preview') {
+          const nextStepId = getNextStepId(currentStep.id, nextAnswers);
+          const nextStep = nextStepId ? materializeStep(nextStepId, nextAnswers, locale) : null;
+          const response: OnboardingNextStepResponse = {
+            can_go_back: Boolean(nextStep?.can_go_back),
+            completed: !nextStep,
+            next_step: nextStep,
+            progress: nextStep?.overall_progress ?? currentStep.overall_progress,
+            redirect_to: '/login',
+          };
+
+          saveOnboardingDiscoveryPreference(nextAnswers);
+          hydrateFromStep(
+            response.completed ? null : response.next_step,
+            nextAnswers,
+            response.can_go_back ?? response.next_step?.can_go_back ?? false
+          );
+
           return response;
         }
 
-        const sessionResponse = await getMockOnboardingSession(sessionId);
-        hydrateFromSession(sessionResponse.session, sessionResponse.current_step);
+        const response = await submitOnboardingAnswers(sessionId, {
+          answers: submittedAnswers,
+          step_id: currentStep.id,
+        }, locale);
+        saveOnboardingDiscoveryPreference(nextAnswers);
+
+        hydrateFromStep(
+          response.completed ? null : response.next_step,
+          nextAnswers,
+          response.can_go_back ?? response.next_step?.can_go_back ?? false
+        );
 
         return response;
       } catch (error) {
+        if (error instanceof ApiError && error.status === 422 && isValidationErrorResponse(error.payload)) {
+          setFieldErrors(error.payload.errors);
+          return error.payload;
+        }
+
+        if (error instanceof ApiError && error.status === 409 && isStepMismatchResponse(error.payload)) {
+          setStatusMessage('This step changed. Please restart onboarding and try again.');
+          return null;
+        }
+
         setStatusMessage(
           error instanceof Error
             ? error.message
@@ -197,7 +280,7 @@ export function useOnboardingSession({
         setIsSubmitting(false);
       }
     },
-    [currentStep, draftAnswers, hydrateFromSession, isSubmitting, sessionId]
+    [allAnswers, currentStep, draftAnswers, hydrateFromStep, isSubmitting, locale, mode, sessionId]
   );
 
   const goBack = React.useCallback(async () => {
@@ -209,9 +292,52 @@ export function useOnboardingSession({
     setStatusMessage(null);
 
     try {
-      const previousStep = await goBackMockOnboardingSession(sessionId);
+      if (mode === 'preview') {
+        const previousStepId = getPreviousStepId(currentStep.id, allAnswers);
+
+        if (!previousStepId) {
+          return;
+        }
+
+        const previousStep = materializeStep(previousStepId, allAnswers, locale);
+
+        setCurrentStep(previousStep);
+        setCanGoBack(previousStep.overall_progress.current > 1);
+        setDraftAnswers(pickStepAnswers(previousStep, allAnswers));
+        setFieldErrors({});
+        return;
+      }
+
+      const backResponse = await goBackOnboardingSession(sessionId, locale);
+
+      console.log(
+        '[onboarding_test] go back response',
+        JSON.stringify(
+          {
+            can_go_back: backResponse.can_go_back,
+            current_step: summarizeOnboardingStepForLog(backResponse.current_step),
+            previous_step: summarizeOnboardingStepForLog(backResponse.previous_step),
+            progress: backResponse.progress,
+          },
+          null,
+          2
+        )
+      );
+
+      const previousStep = backResponse.previous_step ?? backResponse.current_step ?? null;
+
+      if (!previousStep) {
+        setStatusMessage('Unable to load the previous step right now.');
+        return;
+      }
 
       setCurrentStep(previousStep);
+      setCanGoBack(
+        Boolean(
+          (backResponse.can_go_back ?? previousStep.can_go_back) &&
+          previousStep.overall_progress.current > 1
+        )
+      );
       setDraftAnswers(pickStepAnswers(previousStep, allAnswers));
       setFieldErrors({});
     } catch (error) {
@@ -223,10 +349,11 @@ export function useOnboardingSession({
     } finally {
       setIsGoingBack(false);
     }
-  }, [allAnswers, currentStep, isGoingBack, sessionId]);
+  }, [allAnswers, currentStep, isGoingBack, locale, mode, sessionId]);
 
   return {
     allAnswers,
+    canGoBack,
     canSubmit,
     currentStep,
     draftAnswers,

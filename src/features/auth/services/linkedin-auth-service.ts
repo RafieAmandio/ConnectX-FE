@@ -4,6 +4,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { isExpoDevModeEnabled } from '@shared/utils/env';
 
 import type { LinkedInAuthResult, LinkedInCallbackNextStep } from '../types/auth.types';
+import { SignInCanceledError } from './sign-in-canceled';
 
 const LINKEDIN_CALLBACK_HOST = 'auth';
 const LINKEDIN_CALLBACK_ROUTE = 'linkedin-callback';
@@ -14,6 +15,7 @@ type LinkedInCallbackPayload =
   | { type: 'missing_next_step' }
   | { type: 'missing_token' }
   | {
+    isOnboarded: boolean | null;
     type: 'success';
     token: string;
     nextStep: LinkedInCallbackNextStep;
@@ -34,7 +36,23 @@ function getNormalizedLinkedInCallbackParam(value: unknown) {
 }
 
 function isLinkedInCallbackNextStep(value: string | null): value is LinkedInCallbackNextStep {
-  return value === 'LOGIN_SUCCESS' || value === 'NEED_WHATSAPP_VERIFICATION';
+  return (
+    value === 'LOGIN_SUCCESS' ||
+    value === 'NEED_ONBOARDING' ||
+    value === 'NEED_WHATSAPP_VERIFICATION'
+  );
+}
+
+function parseLinkedInIsOnboardedParam(value: string | null) {
+  if (value === 'true') {
+    return true;
+  }
+
+  if (value === 'false') {
+    return false;
+  }
+
+  return null;
 }
 
 function getLinkedInCallbackPayload(url: string): LinkedInCallbackPayload {
@@ -52,6 +70,9 @@ function getLinkedInCallbackPayload(url: string): LinkedInCallbackPayload {
   const token = getNormalizedLinkedInCallbackParam(parsedUrl.queryParams?.token);
   const nextStep = getNormalizedLinkedInCallbackParam(parsedUrl.queryParams?.next_step);
   const supabaseToken = getNormalizedLinkedInCallbackParam(parsedUrl.queryParams?.supabase_token);
+  const isOnboarded = parseLinkedInIsOnboardedParam(
+    getNormalizedLinkedInCallbackParam(parsedUrl.queryParams?.is_onboarded)
+  );
   const errorMessage = getNormalizedLinkedInCallbackParam(parsedUrl.queryParams?.message);
   const errorCode = getNormalizedLinkedInCallbackParam(parsedUrl.queryParams?.error);
 
@@ -71,6 +92,7 @@ function getLinkedInCallbackPayload(url: string): LinkedInCallbackPayload {
   }
 
   return {
+    isOnboarded,
     type: 'success',
     token,
     nextStep,
@@ -92,7 +114,7 @@ export async function signInWithLinkedInToken(): Promise<LinkedInAuthResult> {
   }
 
   if (result.type !== 'success') {
-    throw new Error('LinkedIn sign-in was cancelled.');
+    throw new SignInCanceledError('LinkedIn sign-in was cancelled.');
   }
 
   const parsedUrl = Linking.parse(result.url);
@@ -128,6 +150,7 @@ export async function signInWithLinkedInToken(): Promise<LinkedInAuthResult> {
     provider: 'linkedin',
     token: callbackPayload.token,
     nextStep: callbackPayload.nextStep,
+    isOnboarded: callbackPayload.isOnboarded,
     supabaseToken: callbackPayload.supabaseToken,
   };
 }

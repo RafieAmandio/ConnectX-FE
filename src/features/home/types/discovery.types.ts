@@ -16,6 +16,7 @@ export type DiscoveryCardBadge = {
   id?: string;
   label: string;
   icon?: string;
+  color?: string;
 };
 
 export type DiscoveryCardTag = {
@@ -24,17 +25,40 @@ export type DiscoveryCardTag = {
   type?: string;
 };
 
+export type DiscoveryCardSection<T> = {
+  title?: string;
+  items: T[];
+};
+
 export type DiscoveryCardExperience = {
-  id: string;
+  id?: string;
   title: string;
-  organization: string;
-  period: string;
+  organization?: string;
+  company?: string;
+  period?: string;
+  location?: string | null;
+  isCurrent?: boolean;
+  companyLogo?: string | null;
+  description?: string | null;
 };
 
 export type DiscoveryCardEducation = {
-  id: string;
+  id?: string;
   degree: string;
   school: string;
+  field?: string | null;
+  period?: string | null;
+  schoolLogo?: string | null;
+  description?: string | null;
+};
+
+export type DiscoveryCardCertification = {
+  id?: string;
+  name: string;
+  issuer?: string;
+  logoUrl?: string | null;
+  date?: string;
+  link?: string | null;
 };
 
 export type DiscoveryStageJourneyState = 'completed' | 'current' | 'upcoming';
@@ -45,7 +69,52 @@ export type DiscoveryStartupJourneyStage = {
   state: DiscoveryStageJourneyState;
 };
 
+export type DiscoveryStartupPremiumField<T> =
+  | {
+      locked: true;
+      label: string;
+      preview?: string | null;
+    }
+  | {
+      locked: false;
+      label: string;
+      value: T;
+    };
+
+export type DiscoveryStartupTraction = {
+  stage: string | null;
+  items: {
+    id: string;
+    label: string;
+    value: string | number | string[] | null;
+  }[];
+};
+
+export type DiscoveryStartupLink = {
+  label: string;
+  url: string;
+};
+
+export type DiscoveryStartupTeamComposition = {
+  founderCount?: 'solo' | 'two' | 'three_plus' | string | null;
+  founderCountLabel?: string | null;
+  coveredRoles?: string[];
+  hasTeam?: boolean | null;
+  teamSize?: string | number | null;
+  teamRoles?: string[];
+  joinedMemberCount?: number;
+};
+
+export type DiscoveryStartupCompensation = {
+  equityAvailable?: boolean | null;
+  equityRange?: string | null;
+  salaryAvailable?: boolean | null;
+  salaryRange?: string | null;
+  notes?: string | null;
+};
+
 export type DiscoveryBaseCard = {
+  __source?: 'mock';
   entityType: DiscoveryEntityType;
   id: string;
   name: string;
@@ -61,6 +130,7 @@ export type DiscoveryProfileCard = DiscoveryBaseCard & {
   photoUrl: string | null;
   age: number | null;
   headline: string;
+  linkedinUrl?: string | null;
   location: {
     city: string;
     country: string;
@@ -74,6 +144,13 @@ export type DiscoveryProfileCard = DiscoveryBaseCard & {
   skills: DiscoveryCardTag[];
   experience?: DiscoveryCardExperience[];
   education?: DiscoveryCardEducation[];
+  certifications?: {
+    items: DiscoveryCardCertification[];
+  };
+  sections?: {
+    highlights?: DiscoveryCardSection<string>;
+    languages?: DiscoveryCardSection<string>;
+  };
   languages?: string[];
 };
 
@@ -82,7 +159,24 @@ export type DiscoveryStartupCard = DiscoveryBaseCard & {
   startupId: string;
   logoUrl: string | null;
   badge?: DiscoveryCardBadge;
+  businessStage?: {
+    value: 'idea' | 'mvp' | 'live' | 'scale' | string;
+    label: string;
+  };
+  description?: {
+    intro?: string | null;
+    problem?: string | null;
+    solution?: string | null;
+    targetUsers?: string | null;
+  };
+  interests?: DiscoveryCardTag[];
+  workArrangement?: {
+    id: 'remote' | 'hybrid' | 'onsite' | string;
+    label: string;
+  }[];
   founder: {
+    // Target of Report / Block on startup cards (backend #84).
+    userId?: string;
     name: string;
     title?: string;
   };
@@ -91,9 +185,10 @@ export type DiscoveryStartupCard = DiscoveryBaseCard & {
     secondary?: string;
     display: string;
   };
+  // Premium data: null for viewers without Premium (the backend leaves the fields out).
   team: {
-    memberCount: number;
-    display: string;
+    memberCount: number | null;
+    display: string | null;
   };
   summary: string;
   openRoles: {
@@ -101,12 +196,22 @@ export type DiscoveryStartupCard = DiscoveryBaseCard & {
     title: string;
   }[];
   lookingFor: string[];
+  premium?: {
+    locked: boolean;
+    unlockMessage: string;
+    fields: {
+      traction?: DiscoveryStartupPremiumField<DiscoveryStartupTraction>;
+      links?: DiscoveryStartupPremiumField<DiscoveryStartupLink[]>;
+      teamComposition?: DiscoveryStartupPremiumField<DiscoveryStartupTeamComposition>;
+      compensation?: DiscoveryStartupPremiumField<DiscoveryStartupCompensation>;
+    };
+  };
   teamStage: {
     teamSize: number;
     stage: string;
     industry: string;
     hiringCount: number;
-  };
+  } | null;
   journey: {
     currentStage: string;
     stages: DiscoveryStartupJourneyStage[];
@@ -130,6 +235,8 @@ export type DiscoveryCardsResponse = {
     items: DiscoveryCard[];
     nextCursor: string | null;
     hasMore: boolean;
+    /** True when items are empty because filters or the text search matched nobody (#160). */
+    filteredEmpty?: boolean;
   };
 };
 
@@ -148,6 +255,8 @@ export type DiscoverySearchPagination = {
 export type DiscoveryCardsRequest = {
   context?: DiscoverySearchContext;
   filters?: DiscoverySearchFilters;
+  // Also serve the cards below the viewer's minimum match %, after the rest ("show more candidates").
+  includeBelowMinimum?: boolean;
   pagination?: DiscoverySearchPagination;
 };
 
@@ -170,6 +279,7 @@ export type DiscoveryFilterUiConfig = {
   component: DiscoveryFilterUiComponent;
   collapsible?: boolean;
   defaultCollapsed?: boolean;
+  placeholder?: string;
   searchable?: boolean;
   suffix?: string;
 };
@@ -178,11 +288,15 @@ export type DiscoveryFilterOption = {
   id: string;
   label: string;
   description?: string;
+  group?: string | null;
+  value?: string;
 };
 
 export type DiscoveryFilterCatalogOption = {
   id: string;
   label: string;
+  group?: string | null;
+  value?: string;
 };
 
 export type DiscoveryFilterCatalogGroup = {
@@ -191,19 +305,52 @@ export type DiscoveryFilterCatalogGroup = {
   options: DiscoveryFilterCatalogOption[];
 };
 
+export type DiscoveryFilterQuestionOption = {
+  id: string;
+  label: string;
+  value: string;
+  group?: string | null;
+};
+
+export type DiscoveryCitySearchResponse =
+  | DiscoveryFilterQuestionOption[]
+  | {
+    success?: boolean;
+    message?: string;
+    data?: {
+      options?: DiscoveryFilterQuestionOption[];
+    };
+    options?: DiscoveryFilterQuestionOption[];
+  };
+
+export type DiscoveryFilterQuestion = {
+  id: string;
+  type: 'searchable_dropdown' | string;
+  label?: string;
+  placeholder?: string;
+  required?: boolean;
+  meta?: {
+    searchable?: boolean;
+    [key: string]: unknown;
+  };
+  options: DiscoveryFilterQuestionOption[];
+};
+
 export type DiscoveryFilterOptionsResponse = {
   success: true;
   message: string;
   data: {
     mode: DiscoveryMode;
+    city?: DiscoveryFilterQuestion;
     industries: DiscoveryFilterCatalogGroup[];
     skills: DiscoveryFilterCatalogGroup[];
     roles: DiscoveryFilterCatalogGroup[];
     languages: DiscoveryFilterCatalogGroup[];
+    founderTypes?: DiscoveryFilterCatalogGroup[];
   };
 };
 
-export type DiscoveryEntitlement = 'connectx_pro';
+export type DiscoveryEntitlement = 'pro';
 
 export type DiscoveryFilterAccess = {
   requiresEntitlement?: DiscoveryEntitlement;
@@ -221,6 +368,8 @@ export type DiscoveryFilterField = {
   max?: number;
   step?: number;
   defaultValue?: string | string[] | number | boolean;
+  placeholder?: string;
+  required?: boolean;
 };
 
 export type DiscoveryFilterSection = {
@@ -266,6 +415,7 @@ export type DiscoveryConsumablesSnapshot = {
 
 export type SwipeActionRequest = {
   action: 'like' | 'pass' | 'super_like';
+  viewer_context: 'talent' | 'startup';
 };
 
 export type SwipeActionSuccessResponse = {
@@ -279,18 +429,22 @@ export type SwipeActionSuccessResponse = {
     action: SwipeActionRequest['action'];
     isMatch: boolean;
     matchId: string | null;
+    conversationId?: string | null;
+    conversation_id?: string | null;
+    roomId?: string | null;
+    room_id?: string | null;
     consumables?: Pick<DiscoveryConsumablesSnapshot, 'boosts'>;
   };
 };
 
-export type SwipeActionErrorCode = 'DISCOVERY_SUPER_LIKE_REQUIRES_BOOST';
+export type SwipeActionErrorCode = 'DISCOVERY_SUPER_LIKE_REQUIRES_BOOST' | 'PREMIUM_REQUIRED';
 
 export type SwipeActionDeniedResponse = {
   success: false;
   message: string;
   error: {
     code: SwipeActionErrorCode;
-    details: {
+    details?: {
       id: string;
       profileId?: string | null;
       startupId?: string | null;
@@ -334,7 +488,7 @@ export type RewindActionDeniedResponse = {
     details: {
       id?: string | null;
       profileId?: string | null;
-      requiredEntitlement?: 'connectx_pro';
+      requiredEntitlement?: 'pro';
       rewoundAction?: SwipeActionRequest['action'] | null;
       reason?: 'EMPTY_HISTORY' | 'ALREADY_REWOUND' | 'WINDOW_EXPIRED';
     };

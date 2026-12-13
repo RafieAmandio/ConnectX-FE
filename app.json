@@ -2,18 +2,26 @@
   "expo": {
     "name": "connectx",
     "slug": "connectx",
-    "version": "1.0.0",
+    "version": "1.0.9",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "connectx",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.connectx.ios",
+      "bundleIdentifier": "com.connectxapp.ios",
       "googleServicesFile": "./ios/GoogleService-Info.plist",
-      "appleTeamId": "6YQB49MLC8",
-      "buildNumber": "13",
+      "appleTeamId": "NCKSK4UBPZ",
+      "usesAppleSignIn": true,
+      "icon": "./assets/images/icon.png",
+      "entitlements": {
+        "aps-environment": "development",
+        "com.apple.developer.applesignin": [
+          "Default"
+        ]
+      },
       "infoPlist": {
+        "CFBundleAllowMixedLocalizations": true,
         "UIBackgroundModes": [
           "fetch",
           "remote-notification"
@@ -24,17 +32,24 @@
     },
     "android": {
       "package": "com.connectx.app",
-      "googleServicesFile": "./android/google-services.json",
+      "versionCode": 15,
+      "googleServicesFile": "./google-services.json",
       "permissions": [
         "POST_NOTIFICATIONS",
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION"
+        "ACCESS_FINE_LOCATION",
+        "CAMERA"
+      ],
+      "blockedPermissions": [
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "foregroundImage": "./assets/images/icon.png",
+        "backgroundImage": "./assets/images/icon.png",
+        "monochromeImage": "./assets/images/icon.png"
       },
       "predictiveBackGestureEnabled": false
     },
@@ -47,8 +62,8 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 200,
+          "image": "./assets/images/logo_splash.png",
+          "imageWidth": 180,
           "resizeMode": "contain",
           "backgroundColor": "#0B0B0F",
           "dark": {
@@ -57,9 +72,32 @@
         }
       ],
       "expo-secure-store",
+      "expo-apple-authentication",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "ConnectX uses your camera so you can take a photo and send it in chat.",
+          "photosPermission": "ConnectX uses your photos so you can share them in chat and on your profile.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "buildReactNativeFromSource": false
+          }
+        }
+      ],
       "@react-native-firebase/app",
+      "@react-native-firebase/auth",
       "@react-native-firebase/messaging",
-      "./plugins/withFirebaseConfig.js"
+      [
+        "expo-dev-client",
+        {
+          "launchMode": "most-recent"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

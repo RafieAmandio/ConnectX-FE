@@ -1,3 +1,6 @@
+import type { ViewerContext } from '@features/home/services/discovery-viewer-context';
+import type { DiscoveryProfileCard } from '@features/home/types/discovery.types';
+
 export type MatchStatus = 'active' | 'expired';
 
 export type MatchesListStatusFilter = MatchStatus | 'all';
@@ -14,6 +17,23 @@ export type LikesYouListItem = {
   likeId: string;
   likedAt: string;
   user: MatchUserSummary;
+};
+
+export type WhoLikedMeQueryParams = {
+  limit?: number;
+  page?: number;
+};
+
+export type WhoLikedMeResponse = {
+  success: boolean;
+  message: string;
+  data: {
+    items: DiscoveryProfileCard[];
+    total: number;
+    page: number;
+    limit: number;
+    hasMore: boolean;
+  };
 };
 
 export type MatchListItem = {
@@ -107,6 +127,7 @@ export type MatchesListQueryParams = {
   limit?: number;
   page?: number;
   status?: MatchesListStatusFilter;
+  viewerContext?: ViewerContext;
 };
 
 export type SpotlightActivationSuccessResponse = {

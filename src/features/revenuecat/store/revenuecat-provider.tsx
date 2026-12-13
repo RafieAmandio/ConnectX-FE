@@ -1,4 +1,5 @@
 import React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AppState, type AppStateStatus } from 'react-native';
 import Purchases, {
   type CustomerInfo,
@@ -11,17 +12,22 @@ import Purchases, {
 import RevenueCatUI, { PAYWALL_RESULT } from 'react-native-purchases-ui';
 
 import { useAuth } from '@features/auth';
+import { useTranslation } from '@shared/localization';
+import { apiFetch } from '@shared/services/api';
 import { isExpoDevModeEnabled } from '@shared/utils/env';
 
 import {
-  REVENUECAT_ENABLED,
   getRevenueCatApiKey,
   getRevenueCatAppUserId,
+  REVENUECAT_ENABLED,
   REVENUECAT_ENTITLEMENT_CONNECTX_PRO,
   REVENUECAT_PACKAGE_IDS,
   REVENUECAT_RUNTIME_SUPPORTED,
   type RevenueCatPackageId,
 } from '../config/revenuecat-config';
+import { showAlert } from '@shared/components';
+
+const PRO_SYNC_PATH = '/api/v1/pro/sync';
 
 type RevenueCatPackageMap = Record<RevenueCatPackageId, PurchasesPackage | null>;
 
@@ -48,6 +54,11 @@ type RevenueCatContextValue = {
 };
 
 const RevenueCatContext = React.createContext<RevenueCatContextValue | null>(null);
+const REVENUECAT_IDENTITY_WAIT_DELAYS_MS = [250, 500, 1_000, 1_500] as const;
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function getErrorMessage(error: unknown) {
   if (error instanceof Error) {
@@ -109,11 +120,33 @@ async function fetchBootstrapState() {
   };
 }
 
+async function setConnectXSubscriberAttributes(userId: string, appUserId: string) {
+  await Purchases.setAttributes({
+    connectx_app_user_id: appUserId,
+    connectx_user_id: userId,
+  });
+}
+
 export function RevenueCatProvider({ children }: React.PropsWithChildren) {
-  const { session } = useAuth();
+  const { isHydrated: isAuthHydrated, refreshSession, session } = useAuth();
+  const queryClient = useQueryClient();
+  // After a purchase or restore, have the backend re-read RevenueCat instead of waiting for the
+  // webhook, then reload the session and every query so Pro-gated screens unlock right away.
+  const syncProAndRefresh = React.useCallback(async () => {
+    try {
+      await apiFetch(PRO_SYNC_PATH, { method: 'POST' });
+    } catch (syncError) {
+      // 503 PRO_SYNC_UNAVAILABLE/FAILED: the webhook still updates Pro, the session refresh below picks it up later.
+      console.warn('[revenuecat] POST /pro/sync failed', syncError);
+    }
+
+    await refreshSession();
+    await queryClient.invalidateQueries();
+  }, [queryClient, refreshSession]);
+  const connectXUserId = session?.user?.id?.trim() || null;
   const desiredAppUserId = React.useMemo(
-    () => getRevenueCatAppUserId(session?.user?.id),
-    [session?.user?.id]
+    () => getRevenueCatAppUserId(connectXUserId),
+    [connectXUserId]
   );
   const [isConfigured, setIsConfigured] = React.useState(!REVENUECAT_RUNTIME_SUPPORTED);
   const [isLoading, setIsLoading] = React.useState(REVENUECAT_RUNTIME_SUPPORTED);
@@ -125,15 +158,25 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
   const [appUserId, setAppUserId] = React.useState<string | null>(null);
   const configuredRef = React.useRef(false);
   const identitySyncPromiseRef = React.useRef<Promise<void> | null>(null);
+  const identitySyncTargetRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     if (!REVENUECAT_RUNTIME_SUPPORTED || configuredRef.current) {
       return;
     }
 
+    if (!isAuthHydrated) {
+      return;
+    }
+
+    if (!desiredAppUserId) {
+      setIsLoading(false);
+      return;
+    }
+
     configuredRef.current = true;
 
-    if (isExpoDevModeEnabled()) {
+    if (true) {
       void Purchases.setLogLevel(Purchases.LOG_LEVEL.DEBUG).catch(() => {
         return undefined;
       });
@@ -147,7 +190,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
 
     try {
       Purchases.configure({
-        apiKey: getRevenueCatApiKey(),
+        apiKey: getRevenueCatApiKey() ?? '',
         appUserID: desiredAppUserId ?? undefined,
       });
       Purchases.addCustomerInfoUpdateListener(customerInfoListener);
@@ -160,7 +203,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
     return () => {
       Purchases.removeCustomerInfoUpdateListener(customerInfoListener);
     };
-  }, [desiredAppUserId]);
+  }, [desiredAppUserId, isAuthHydrated]);
 
   const refresh = React.useCallback(async () => {
     if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
@@ -194,7 +237,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
       return;
     }
 
-    if (identitySyncPromiseRef.current) {
+    if (identitySyncPromiseRef.current && identitySyncTargetRef.current === desiredAppUserId) {
       await identitySyncPromiseRef.current;
       return;
     }
@@ -203,23 +246,21 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
       setIsLoading(true);
 
       try {
-        if (desiredAppUserId) {
-          const currentAppUserId = await Purchases.getAppUserID();
+        if (!connectXUserId || !desiredAppUserId) {
+          return;
+        }
 
-          if (currentAppUserId !== desiredAppUserId) {
-            const result = await Purchases.logIn(desiredAppUserId);
+        const currentAppUserId = await Purchases.getAppUserID();
 
-            React.startTransition(() => {
-              setCustomerInfo(result.customerInfo);
-            });
-          }
-        } else if (!(await Purchases.isAnonymous())) {
-          const anonymousCustomerInfo = await Purchases.logOut();
+        if (currentAppUserId !== desiredAppUserId) {
+          const result = await Purchases.logIn(desiredAppUserId);
 
           React.startTransition(() => {
-            setCustomerInfo(anonymousCustomerInfo);
+            setCustomerInfo(result.customerInfo);
           });
         }
+
+        await setConnectXSubscriberAttributes(connectXUserId, desiredAppUserId);
 
         const nextState = await fetchBootstrapState();
 
@@ -234,37 +275,54 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         throw nextError;
       } finally {
         setIsLoading(false);
-        identitySyncPromiseRef.current = null;
+        if (identitySyncTargetRef.current === desiredAppUserId) {
+          identitySyncPromiseRef.current = null;
+          identitySyncTargetRef.current = null;
+        }
       }
     })();
 
+    identitySyncTargetRef.current = desiredAppUserId;
     identitySyncPromiseRef.current = syncTask;
     await syncTask;
-  }, [desiredAppUserId]);
+  }, [connectXUserId, desiredAppUserId]);
 
   const ensureRevenueCatIdentityReady = React.useCallback(async () => {
+    if (!desiredAppUserId) {
+      throw new Error('Sign in before opening RevenueCat purchases.');
+    }
+
     if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
-      return;
+      throw new Error('RevenueCat is not ready yet. Please try again.');
     }
 
     const currentAppUserId = await Purchases.getAppUserID();
+    let syncedAppUserId = currentAppUserId;
 
-    if (desiredAppUserId) {
-      if (currentAppUserId !== desiredAppUserId || appUserId !== desiredAppUserId) {
-        await syncRevenueCatIdentity();
-      }
-
-      const syncedAppUserId = await Purchases.getAppUserID();
-
-      if (syncedAppUserId !== desiredAppUserId) {
-        throw new Error('RevenueCat is still syncing your account. Please try again.');
-      }
-
-      return;
+    if (syncedAppUserId !== desiredAppUserId || appUserId !== desiredAppUserId) {
+      await syncRevenueCatIdentity();
+      syncedAppUserId = await Purchases.getAppUserID();
     }
 
-    if (appUserId !== currentAppUserId) {
+    for (const delayMs of REVENUECAT_IDENTITY_WAIT_DELAYS_MS) {
+      if (syncedAppUserId === desiredAppUserId) {
+        break;
+      }
+
+      await wait(delayMs);
       await syncRevenueCatIdentity();
+      syncedAppUserId = await Purchases.getAppUserID();
+    }
+
+    if (syncedAppUserId !== desiredAppUserId) {
+      throw new Error('RevenueCat is still syncing your account. Please try again.');
+    }
+
+    if (isExpoDevModeEnabled()) {
+      console.debug('[revenuecat] identity ready', {
+        desiredAppUserId,
+        syncedAppUserId,
+      });
     }
   }, [appUserId, desiredAppUserId, syncRevenueCatIdentity]);
 
@@ -302,8 +360,42 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
   const packages = React.useMemo(() => getOfferPackages(currentOffering), [currentOffering]);
   const connectXProEntitlement =
     customerInfo?.entitlements.active[REVENUECAT_ENTITLEMENT_CONNECTX_PRO] ?? null;
+  const refreshRevenueCatAndAuthSession = React.useCallback(async () => {
+    const nextCustomerInfo = await refresh();
+    await syncProAndRefresh();
+
+    return nextCustomerInfo;
+  }, [refresh, syncProAndRefresh]);
+  const t = useTranslation();
+  // Every paywall ends here: refresh Pro after a purchase or restore, then confirm the payment
+  // (QA 17 Nov). Boost and spotlight packs share the paywall, so only a new Pro says "welcome".
+  const handlePaywallResult = React.useCallback(
+    async (result: PAYWALL_RESULT) => {
+      if (result !== PAYWALL_RESULT.PURCHASED && result !== PAYWALL_RESULT.RESTORED) {
+        return;
+      }
+
+      const wasPro = Boolean(connectXProEntitlement?.isActive);
+      const nextCustomerInfo = await refreshRevenueCatAndAuthSession().catch(() => null);
+
+      if (result !== PAYWALL_RESULT.PURCHASED) {
+        return;
+      }
+
+      const isProNow = Boolean(
+        nextCustomerInfo?.entitlements.active[REVENUECAT_ENTITLEMENT_CONNECTX_PRO]?.isActive
+      );
+
+      if (isProNow && !wasPro) {
+        showAlert(t('revenuecat.purchaseSuccess.proTitle'), t('revenuecat.purchaseSuccess.proMessage'));
+      } else {
+        showAlert(t('revenuecat.purchaseSuccess.title'), t('revenuecat.purchaseSuccess.message'));
+      }
+    },
+    [connectXProEntitlement, refreshRevenueCatAndAuthSession, t]
+  );
   const restorePurchases = React.useCallback(async () => {
-    if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
+    if (!REVENUECAT_RUNTIME_SUPPORTED) {
       return null;
     }
 
@@ -318,6 +410,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         setError(null);
       });
 
+      await syncProAndRefresh();
       return nextCustomerInfo;
     } catch (nextError) {
       const message = getErrorMessage(nextError);
@@ -326,11 +419,11 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
     } finally {
       setIsLoading(false);
     }
-  }, [ensureRevenueCatIdentityReady]);
+  }, [ensureRevenueCatIdentityReady, syncProAndRefresh]);
 
   const purchasePackageById = React.useCallback(
     async (packageId: RevenueCatPackageId) => {
-      if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
+      if (!REVENUECAT_RUNTIME_SUPPORTED) {
         return null;
       }
 
@@ -355,6 +448,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
           setError(null);
         });
 
+        await syncProAndRefresh();
         return result.customerInfo;
       } catch (nextError) {
         const message = getErrorMessage(nextError);
@@ -364,11 +458,11 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         setIsLoading(false);
       }
     },
-    [ensureRevenueCatIdentityReady, offerings]
+    [ensureRevenueCatIdentityReady, offerings, syncProAndRefresh]
   );
 
   const presentPaywall = React.useCallback(async () => {
-    if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
+    if (!REVENUECAT_RUNTIME_SUPPORTED) {
       return null;
     }
 
@@ -380,9 +474,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         displayCloseButton: true,
       });
 
-      if (result === PAYWALL_RESULT.PURCHASED || result === PAYWALL_RESULT.RESTORED) {
-        await refresh();
-      }
+      await handlePaywallResult(result);
 
       setError(null);
       return result;
@@ -391,11 +483,11 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
       setError(message);
       throw nextError;
     }
-  }, [currentOffering, ensureRevenueCatIdentityReady, refresh]);
+  }, [currentOffering, ensureRevenueCatIdentityReady, handlePaywallResult]);
 
   const presentPaywallForOffering = React.useCallback(
     async (offeringId: string) => {
-      if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
+      if (!REVENUECAT_RUNTIME_SUPPORTED) {
         return null;
       }
 
@@ -416,9 +508,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
           displayCloseButton: true,
         });
 
-        if (result === PAYWALL_RESULT.PURCHASED || result === PAYWALL_RESULT.RESTORED) {
-          await refresh();
-        }
+        await handlePaywallResult(result);
 
         setError(null);
         return result;
@@ -428,11 +518,11 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         throw nextError;
       }
     },
-    [ensureRevenueCatIdentityReady, offerings, refresh]
+    [ensureRevenueCatIdentityReady, handlePaywallResult, offerings]
   );
 
   const presentPaywallIfNeeded = React.useCallback(async () => {
-    if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
+    if (!REVENUECAT_RUNTIME_SUPPORTED) {
       return null;
     }
 
@@ -445,9 +535,7 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         displayCloseButton: true,
       });
 
-      if (result === PAYWALL_RESULT.PURCHASED || result === PAYWALL_RESULT.RESTORED) {
-        await refresh();
-      }
+      await handlePaywallResult(result);
 
       setError(null);
       return result;
@@ -456,10 +544,10 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
       setError(message);
       throw nextError;
     }
-  }, [currentOffering, ensureRevenueCatIdentityReady, refresh]);
+  }, [currentOffering, ensureRevenueCatIdentityReady, handlePaywallResult]);
 
   const presentCustomerCenter = React.useCallback(async () => {
-    if (!REVENUECAT_RUNTIME_SUPPORTED || !configuredRef.current) {
+    if (!REVENUECAT_RUNTIME_SUPPORTED) {
       return;
     }
 
@@ -479,14 +567,14 @@ export function RevenueCatProvider({ children }: React.PropsWithChildren) {
         },
       });
 
-      await refresh();
+      await refreshRevenueCatAndAuthSession();
       setError(null);
     } catch (nextError) {
       const message = getErrorMessage(nextError);
       setError(message);
       throw nextError;
     }
-  }, [ensureRevenueCatIdentityReady, refresh]);
+  }, [ensureRevenueCatIdentityReady, refreshRevenueCatAndAuthSession]);
 
   const value = React.useMemo<RevenueCatContextValue>(
     () => ({

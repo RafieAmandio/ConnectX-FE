@@ -4,18 +4,16 @@ import * as WebBrowser from 'expo-web-browser';
 import React from 'react';
 import {
   Keyboard,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
-  ScrollView,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView, KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppText } from '@shared/components';
-import { ApiError } from '@shared/services/api';
+import { getApiDisplayMessage, getApiFieldError } from '@shared/services/api';
 import { cn } from '@shared/utils/cn';
 
 import { useAuth } from '../hooks/use-auth';
@@ -174,31 +172,24 @@ export function RegisterScreen() {
       });
       router.replace('/verify-email');
     } catch (error: unknown) {
-      if (error instanceof ApiError && error.payload) {
-        const payload = error.payload as {
-          message?: string;
-          errors?: {
-            email?: string[];
-            password?: string[];
-            password_confirmation?: string[];
-          };
-        };
-        const fieldErrors = payload.errors;
+      const fieldErrors = {
+        email: getApiFieldError(error, 'email'),
+        password: getApiFieldError(error, 'password'),
+        passwordConfirmation: getApiFieldError(error, 'password_confirmation'),
+      };
+      const hasFieldErrors = Object.values(fieldErrors).some(Boolean);
 
-        if (fieldErrors?.email?.[0]) setEmailError(fieldErrors.email[0]);
-        if (fieldErrors?.password?.[0]) setPasswordError(fieldErrors.password[0]);
-        if (fieldErrors?.password_confirmation?.[0]) {
-          setPasswordConfirmationError(fieldErrors.password_confirmation[0]);
-        }
-
-        if (!fieldErrors) {
-          setStatusMessage(payload.message ?? error.message);
-        }
-      } else {
-        setStatusMessage(
-          error instanceof Error ? error.message : 'Could not create your account. Try again.'
-        );
+      if (fieldErrors.email) setEmailError(fieldErrors.email);
+      if (fieldErrors.password) setPasswordError(fieldErrors.password);
+      if (fieldErrors.passwordConfirmation) {
+        setPasswordConfirmationError(fieldErrors.passwordConfirmation);
       }
+
+      setStatusMessage(
+        hasFieldErrors
+          ? null
+          : getApiDisplayMessage(error, 'Could not create your account. Try again.')
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -206,19 +197,19 @@ export function RegisterScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       className="flex-1"
       style={{ backgroundColor: CANVAS_BG }}>
       <Stack.Screen options={{ headerShown: false }} />
       <View className="flex-1" style={{ backgroundColor: CANVAS_BG }}>
         <Pressable className="flex-1" onPress={Keyboard.dismiss} accessible={false}>
-          <ScrollView
+          <KeyboardAwareScrollView bottomOffset={24}
             className="flex-1"
             contentContainerStyle={{
               flexGrow: 1,
               justifyContent: 'space-between',
               paddingHorizontal: 20,
-              paddingTop: Math.max(insets.top + 32, 64),
+              paddingTop: Math.max(insets.top + 56, 88),
               paddingBottom: Math.max(insets.bottom + 24, 40),
               gap: 32,
             }}
@@ -230,7 +221,7 @@ export function RegisterScreen() {
                 <AppText
                   variant="hero"
                   className="text-[30px] leading-[36px] text-white">
-                  Create your account
+                  Create Your Account
                 </AppText>
                 <AppText className="text-[15px] leading-[22px] text-text-muted">
                   Join ConnectX and start meeting founders, teammates, and startups.
@@ -353,7 +344,7 @@ export function RegisterScreen() {
                 </Pressable>
               </View>
             </Animated.View>
-          </ScrollView>
+          </KeyboardAwareScrollView>
         </Pressable>
       </View>
     </KeyboardAvoidingView>

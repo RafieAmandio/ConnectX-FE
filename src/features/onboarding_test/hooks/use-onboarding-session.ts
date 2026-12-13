@@ -1,12 +1,15 @@
 import React from 'react';
 
+import { saveOnboardingDiscoveryPreference } from '@features/home/services/onboarding-discovery-preference';
 import { ApiError } from '@shared/services/api';
 
 import { getVisibleQuestions } from '../mock/registry';
 import {
   goBackOnboardingSession,
+  normalizeStepAnswers,
   startOnboardingSession,
   submitOnboardingAnswers,
+  summarizeOnboardingStepForLog,
   validateStepAnswers,
 } from '../services/onboarding-session-service';
 import type {
@@ -58,6 +61,8 @@ function pickStepAnswers(step: OnboardingStep | null, answers: OnboardingAnswers
   return step.questions.reduce<OnboardingAnswers>((result, question) => {
     if (question.id in answers) {
       result[question.id] = answers[question.id];
+    } else if (question.previous_answer !== undefined) {
+      result[question.id] = question.previous_answer;
     }
 
     return result;
@@ -73,6 +78,7 @@ export function useOnboardingSession({
   const [sessionId, setSessionId] = React.useState<string | null>(null);
   const [sessionState, setSessionState] = React.useState<OnboardingSessionState | null>(null);
   const [currentStep, setCurrentStep] = React.useState<OnboardingStep | null>(null);
+  const [canGoBack, setCanGoBack] = React.useState(false);
   const [allAnswers, setAllAnswers] = React.useState<OnboardingAnswers>({});
   const [draftAnswers, setDraftAnswers] = React.useState<OnboardingAnswers>({});
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
@@ -82,9 +88,14 @@ export function useOnboardingSession({
   const [isGoingBack, setIsGoingBack] = React.useState(false);
 
   const hydrateFromStep = React.useCallback(
-    (nextStep: OnboardingStep | null, nextAnswers: OnboardingAnswers = {}) => {
+    (
+      nextStep: OnboardingStep | null,
+      nextAnswers: OnboardingAnswers = {},
+      nextCanGoBack = nextStep?.can_go_back ?? false
+    ) => {
       setSessionState(null);
       setCurrentStep(nextStep);
+      setCanGoBack(Boolean(nextCanGoBack && nextStep && nextStep.overall_progress.current > 1));
       setAllAnswers(nextAnswers);
       setDraftAnswers(pickStepAnswers(nextStep, nextAnswers));
       setFieldErrors({});
@@ -112,7 +123,11 @@ export function useOnboardingSession({
       // GET /api/v1/onboarding/sessions/:session_id does not exist yet.
       // Use the current_step returned by POST /sessions to render the first screen.
       // const sessionResponse = await getOnboardingSession(startResponse.session_id, locale);
-      hydrateFromStep(startResponse.current_step);
+      hydrateFromStep(
+        startResponse.current_step,
+        {},
+        startResponse.can_go_back ?? startResponse.current_step.can_go_back
+      );
     } catch (error) {
       setStatusMessage(
         error instanceof Error
@@ -189,7 +204,7 @@ export function useOnboardingSession({
       setStatusMessage(null);
 
       try {
-        const submittedAnswers = answersOverride ?? draftAnswers;
+        const submittedAnswers = normalizeStepAnswers(currentStep, answersOverride ?? draftAnswers);
         const response = await submitOnboardingAnswers(sessionId, {
           answers: submittedAnswers,
           step_id: currentStep.id,
@@ -198,8 +213,13 @@ export function useOnboardingSession({
           ...allAnswers,
           ...submittedAnswers,
         };
+        saveOnboardingDiscoveryPreference(nextAnswers);
 
-        hydrateFromStep(response.completed ? null : response.next_step, nextAnswers);
+        hydrateFromStep(
+          response.completed ? null : response.next_step,
+          nextAnswers,
+          response.can_go_back ?? response.next_step?.can_go_back ?? false
+        );
 
         return response;
       } catch (error) {
@@ -238,7 +258,19 @@ export function useOnboardingSession({
     try {
       const backResponse = await goBackOnboardingSession(sessionId, locale);
 
-      console.log('[onboarding_test] go back response', backResponse);
+      console.log(
+        '[onboarding_test] go back response',
+        JSON.stringify(
+          {
+            can_go_back: backResponse.can_go_back,
+            current_step: summarizeOnboardingStepForLog(backResponse.current_step),
+            previous_step: summarizeOnboardingStepForLog(backResponse.previous_step),
+            progress: backResponse.progress,
+          },
+          null,
+          2
+        )
+      );
 
       const previousStep = backResponse.previous_step ?? backResponse.current_step ?? null;
 
@@ -248,6 +280,12 @@ export function useOnboardingSession({
       }
 
       setCurrentStep(previousStep);
+      setCanGoBack(
+        Boolean(
+          (backResponse.can_go_back ?? previousStep.can_go_back) &&
+          previousStep.overall_progress.current > 1
+        )
+      );
       setDraftAnswers(pickStepAnswers(previousStep, allAnswers));
       setFieldErrors({});
     } catch (error) {
@@ -263,6 +301,7 @@ export function useOnboardingSession({
 
   return {
     allAnswers,
+    canGoBack,
     canSubmit,
     currentStep,
     draftAnswers,

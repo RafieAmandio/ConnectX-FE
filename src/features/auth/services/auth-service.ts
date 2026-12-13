@@ -3,10 +3,12 @@ import * as SecureStore from 'expo-secure-store';
 
 import { ApiError, apiFetch } from '@shared/services/api';
 import {
+  clearSupabaseSession,
   getStoredSupabaseIdentity,
   setStoredSupabaseAccessToken,
   setSupabaseRealtimeToken,
   setSupabaseSession,
+  supabase,
 } from '@shared/services/supabase/client';
 import { isExpoDevModeEnabled } from '@shared/utils/env';
 
@@ -25,15 +27,20 @@ import {
   MOCK_WHATSAPP_OTP,
 } from '../mock/auth.mock';
 import type {
+  AppleAuthResult,
   AuthNextStep,
   AuthPhase,
+  AuthPremiumState,
   AuthSession,
-  ForgotPasswordPayload,
-  ForgotPasswordResponse,
+  AuthSessionResponse,
   AuthSuccessResponse,
   AuthSupabaseSessionPayload,
+  AuthTokenRefreshResponse,
   AuthUser,
   EmailAlreadyVerifiedResponse,
+  ForgotPasswordPayload,
+  ForgotPasswordResponse,
+  LinkedInAuthResult,
   LoginOtpMessageResponse,
   LoginOtpSendPayload,
   LoginOtpVerifyPayload,
@@ -43,7 +50,6 @@ import type {
   OtpMessageResponse,
   OtpRateLimitResponse,
   RegisterPayload,
-  LinkedInAuthResult,
   VerifyEmailErrorResponse,
   VerifyEmailPayload,
   VerifyEmailSuccessResponse,
@@ -53,13 +59,17 @@ import type {
   VerifyWhatsappValidationErrorResponse,
   WhatsappOtpMessageResponse,
   WhatsappOtpPayload,
+  WhatsappOtpSuccessResponse,
 } from '../types/auth.types';
+
+const mockAuthSessionResponse = require('../mock/auth-session.response.json') as AuthSessionResponse;
 
 const TOKEN_KEY = 'connectx.auth.token';
 const SESSION_KEY = 'connectx.auth.session';
 const USER_KEY = 'connectx.auth.user';
 
-const AUTH_API = {
+export const AUTH_API = {
+  APPLE_OAUTH_VERIFY: '/api/v1/auth/oauth/apple/verify-token',
   EMAIL_RESEND_OTP: '/api/v1/auth/email/resend-otp',
   EMAIL_SEND_OTP: '/api/v1/auth/email/send-otp',
   FORGOT_PASSWORD: '/api/v1/auth/forgot-password',
@@ -67,7 +77,9 @@ const AUTH_API = {
   LOGIN: '/api/v1/auth/login/password',
   LOGIN_OTP_SEND: '/api/v1/auth/login/otp/send',
   LOGIN_OTP_VERIFY: '/api/v1/auth/login/otp/verify',
+  REFRESH: '/api/v1/auth/refresh',
   REGISTER: '/api/v1/auth/register',
+  SESSION: '/api/v1/auth/session',
   VERIFY_EMAIL: '/api/v1/auth/verify-email',
   VERIFY_WHATSAPP: '/api/v1/auth/verify-whatsapp',
   WHATSAPP_RESEND_OTP: '/api/v1/auth/whatsapp/resend-otp',
@@ -86,6 +98,11 @@ const AUTH_PHASES = new Set([
   'authenticated',
 ]);
 const AUTH_METHODS = new Set(['email', 'google', 'linkedin', 'apple', 'developer-bypass']);
+const DEFAULT_PREMIUM_STATE: AuthPremiumState = {
+  boost: 0,
+  spotlight: 0,
+  isPremium: false,
+};
 
 type PersistedAuthState = {
   session: AuthSession | null;
@@ -98,11 +115,18 @@ type SessionActionResult<TResponse> = {
   session: AuthSession;
 };
 
+type AuthSessionResponseResult = {
+  response: AuthSessionResponse;
+  source: 'api' | 'mock';
+};
+
 type GoogleOAuthVerifyResponse = AuthSuccessResponse & {
   data: AuthSuccessResponse['data'] & {
     oauth_provider: 'google';
   };
 };
+
+type AppleOAuthVerifyResponse = AuthSuccessResponse;
 
 export type GoogleOAuthLoginPayload = {
   accessToken: string;
@@ -117,6 +141,12 @@ export type GoogleSupabaseLoginResponse = AuthSuccessResponse & {
     oauth_provider: 'google';
   };
 };
+
+export type AppleOAuthLoginPayload = AppleAuthResult & {
+  fcmToken?: string | null;
+};
+
+export type AppleSupabaseLoginResponse = AppleOAuthVerifyResponse;
 
 export type LoginPayload = {
   email: string;
@@ -188,7 +218,7 @@ function isStoredSessionShape(value: unknown): value is AuthSession {
 }
 
 function resolveAuthPhase(user: AuthUser, nextStep?: AuthNextStep): AuthPhase {
-  if (nextStep === 'LOGIN_SUCCESS') {
+  if (nextStep === 'LOGIN_SUCCESS' || nextStep === 'NEED_ONBOARDING') {
     return user.is_onboarded === false ? 'pending_onboarding' : 'authenticated'
   }
 
@@ -210,6 +240,10 @@ function resolveAuthPhase(user: AuthUser, nextStep?: AuthNextStep): AuthPhase {
 
   if (!user.email_verified_at) {
     return 'pending_email_verification';
+  }
+
+  if (user.is_onboarded === true) {
+    return 'authenticated';
   }
 
   if (!user.whatsapp_verified_at) {
@@ -236,6 +270,9 @@ function createAuthSession({
 
   return {
     authPhase,
+    authSessionSyncedAt: null,
+    authSessionSource: null,
+    defaultDiscoveryMode: null,
     displayName: normalizedDisplayName || 'ConnectX Member',
     email: normalizedEmail,
     emailOtpCode: null,
@@ -252,6 +289,7 @@ function createAuthSession({
         ? user.whatsapp_verified_at ?? new Date().toISOString()
         : null,
     pendingWhatsappNumber: user.whatsapp_number,
+    premium: DEFAULT_PREMIUM_STATE,
     shouldAutoSendEmailOtp: nextStep === 'NEED_EMAIL_OTP',
     shouldAutoSendLoginOtp: nextStep === 'NEED_LOGIN_OTP',
     user: {
@@ -268,6 +306,9 @@ function createPendingLoginOtpSession(email: string): AuthSession {
 
   return {
     authPhase: 'pending_login_otp',
+    authSessionSyncedAt: null,
+    authSessionSource: null,
+    defaultDiscoveryMode: null,
     displayName: buildDisplayNameFromEmail(normalizedEmail) || 'ConnectX Member',
     email: normalizedEmail,
     emailOtpCode: null,
@@ -281,6 +322,7 @@ function createPendingLoginOtpSession(email: string): AuthSession {
     method: 'email',
     onboardingCompletedAt: null,
     pendingWhatsappNumber: null,
+    premium: DEFAULT_PREMIUM_STATE,
     shouldAutoSendEmailOtp: false,
     shouldAutoSendLoginOtp: true,
     user: null,
@@ -309,6 +351,9 @@ function createOAuthFallbackUser(user: SupabaseUser): AuthUser {
 function createLinkedInPendingWhatsappSession(): AuthSession {
   return {
     authPhase: 'pending_whatsapp_verification',
+    authSessionSyncedAt: null,
+    authSessionSource: null,
+    defaultDiscoveryMode: null,
     displayName: 'ConnectX Member',
     email: 'connectx-member@linkedin.local',
     emailOtpCode: null,
@@ -322,6 +367,7 @@ function createLinkedInPendingWhatsappSession(): AuthSession {
     method: 'linkedin',
     onboardingCompletedAt: null,
     pendingWhatsappNumber: null,
+    premium: DEFAULT_PREMIUM_STATE,
     shouldAutoSendEmailOtp: false,
     shouldAutoSendLoginOtp: false,
     user: null,
@@ -330,7 +376,10 @@ function createLinkedInPendingWhatsappSession(): AuthSession {
   };
 }
 
-function createLinkedInAuthenticatedUser(identity: Awaited<ReturnType<typeof getStoredSupabaseIdentity>>) {
+function createLinkedInAuthenticatedUser(
+  identity: Awaited<ReturnType<typeof getStoredSupabaseIdentity>>,
+  isOnboarded: boolean | null = true
+) {
   const now = new Date().toISOString();
   const normalizedEmail = normalizeEmail(identity?.email ?? 'connectx-member@linkedin.local');
 
@@ -343,14 +392,15 @@ function createLinkedInAuthenticatedUser(identity: Awaited<ReturnType<typeof get
     whatsapp_verified_at: now,
     registration_step: 5,
     is_active: true,
-    is_onboarded: true,
+    is_onboarded: isOnboarded,
   } satisfies AuthUser;
 }
 
 function createLinkedInAuthenticatedSession(
-  identity: Awaited<ReturnType<typeof getStoredSupabaseIdentity>>
+  identity: Awaited<ReturnType<typeof getStoredSupabaseIdentity>>,
+  isOnboarded: boolean | null = true
 ): AuthSession {
-  const user = createLinkedInAuthenticatedUser(identity);
+  const user = createLinkedInAuthenticatedUser(identity, isOnboarded);
 
   return createAuthSession({
     displayName: identity?.displayName ?? null,
@@ -481,6 +531,17 @@ function isEmailAlreadyVerifiedResponse(value: unknown): value is EmailAlreadyVe
   return candidate.code === 'EMAIL_ALREADY_VERIFIED' && typeof candidate.message === 'string';
 }
 
+function isWhatsappAuthSuccessResponse(value: WhatsappOtpSuccessResponse): value is AuthSuccessResponse {
+  const candidate = value as Partial<AuthSuccessResponse>;
+
+  return (
+    value.next_step !== 'NEED_WHATSAPP_VERIFICATION' &&
+    typeof candidate.token === 'string' &&
+    candidate.token.trim().length > 0 &&
+    Boolean(candidate.data && !Array.isArray(candidate.data) && isStoredUserShape(candidate.data.user))
+  );
+}
+
 function isVerifyEmailErrorResponse(value: unknown): value is VerifyEmailErrorResponse {
   if (!value || typeof value !== 'object') {
     return false;
@@ -534,6 +595,28 @@ async function persistStoredUser(user: AuthUser | null) {
 
 export async function getStoredToken() {
   return SecureStore.getItemAsync(TOKEN_KEY);
+}
+
+export async function refreshStoredApiAccessToken() {
+  const response = await apiFetch<AuthTokenRefreshResponse>(
+    AUTH_API.REFRESH,
+    {
+      method: 'POST',
+    },
+    {
+      allowTokenRefresh: false,
+      handleUnauthorized: false,
+    }
+  );
+  const token = typeof response.token === 'string' ? response.token.trim() : '';
+
+  if (!token) {
+    throw new Error('API token refresh succeeded, but no token was returned.');
+  }
+
+  await SecureStore.setItemAsync(TOKEN_KEY, token);
+
+  return token;
 }
 
 export async function getStoredUser() {
@@ -700,6 +783,102 @@ async function persistSessionResult<TResponse>(
   };
 }
 
+function normalizePremiumState(value: AuthPremiumState | null | undefined): AuthPremiumState {
+  return {
+    boost: typeof value?.boost === 'number' ? value.boost : DEFAULT_PREMIUM_STATE.boost,
+    spotlight: typeof value?.spotlight === 'number' ? value.spotlight : DEFAULT_PREMIUM_STATE.spotlight,
+    isPremium: typeof value?.isPremium === 'boolean' ? value.isPremium : DEFAULT_PREMIUM_STATE.isPremium,
+  };
+}
+
+function mergeAuthSessionResponse(
+  session: AuthSession,
+  response: AuthSessionResponse,
+  source: AuthSessionResponseResult['source']
+): AuthSession {
+  if (source === 'mock') {
+    return {
+      ...session,
+      authSessionSyncedAt: new Date().toISOString(),
+      authSessionSource: source,
+      defaultDiscoveryMode: response.data.discovery_preferences.default_discovery_mode,
+      activeMode: response.data.discovery_preferences.active_mode ?? null,
+      availableModes: response.data.discovery_preferences.available_modes ?? [],
+      premium: normalizePremiumState(response.data.premium),
+    };
+  }
+
+  const responseUser = response.data.user;
+  const normalizedEmail = normalizeEmail(responseUser.email || session.email);
+  const authPhase = resolveAuthPhase(responseUser);
+
+  return {
+    ...session,
+    authPhase,
+    authSessionSyncedAt: new Date().toISOString(),
+    authSessionSource: source,
+    defaultDiscoveryMode: response.data.discovery_preferences.default_discovery_mode,
+    activeMode: response.data.discovery_preferences.active_mode ?? null,
+    availableModes: response.data.discovery_preferences.available_modes ?? [],
+    email: normalizedEmail,
+    onboardingCompletedAt:
+      authPhase === 'authenticated'
+        ? responseUser.whatsapp_verified_at ?? session.onboardingCompletedAt ?? new Date().toISOString()
+        : null,
+    pendingWhatsappNumber: responseUser.whatsapp_number ?? session.pendingWhatsappNumber ?? null,
+    premium: normalizePremiumState(response.data.premium),
+    user: {
+      ...responseUser,
+      email: normalizedEmail,
+    },
+  };
+}
+
+async function fetchAuthSessionWithSource(): Promise<AuthSessionResponseResult> {
+  if (isMockAuthFlowEnabled()) {
+    return {
+      response: mockAuthSessionResponse,
+      source: 'mock',
+    };
+  }
+
+  try {
+    return {
+      response: await apiFetch<AuthSessionResponse>(AUTH_API.SESSION),
+      source: 'api',
+    };
+  } catch (error) {
+    if (isExpoDevModeEnabled()) {
+      console.warn('[auth:session] falling back to mock session response', error);
+      return {
+        response: mockAuthSessionResponse,
+        source: 'mock',
+      };
+    }
+
+    throw error;
+  }
+}
+
+export async function fetchAuthSession() {
+  return (await fetchAuthSessionWithSource()).response;
+}
+
+export async function refreshAuthSession(baseSession?: AuthSession): Promise<SessionActionResult<AuthSessionResponse>> {
+  const { session } = baseSession
+    ? { session: baseSession }
+    : await requireStoredAuthStateWithOptions({ requireToken: true });
+  const { response, source } = await fetchAuthSessionWithSource();
+  const nextSession = mergeAuthSessionResponse(session, response, source);
+
+  await replaceStoredSession(nextSession);
+
+  return {
+    response,
+    session: nextSession,
+  };
+}
+
 async function applySupabaseAuthResponse(response: AuthSupabaseSessionPayload) {
   const accessToken = response.supabase_access_token?.trim() || null;
   const refreshToken = response.supabase_refresh_token?.trim() || null;
@@ -739,6 +918,93 @@ async function verifyGoogleOAuthWithApi(
   });
 }
 
+async function verifyAppleOAuthWithApi(
+  payload: AppleOAuthLoginPayload
+): Promise<AppleOAuthVerifyResponse> {
+  return apiFetch<AppleOAuthVerifyResponse>(AUTH_API.APPLE_OAUTH_VERIFY, {
+    method: 'POST',
+    body: {
+      authorization_code: payload.authorizationCode,
+      family_name: payload.familyName,
+      fcm_token: payload.fcmToken ?? '',
+      given_name: payload.givenName,
+      middle_name: payload.middleName,
+      nonce: payload.nonce,
+      provider_token: payload.identityToken,
+    } as any,
+  });
+}
+
+async function updateAppleSupabaseMetadata(payload: AppleOAuthLoginPayload) {
+  const fullName =
+    payload.displayName?.trim() ||
+    [payload.givenName, payload.middleName, payload.familyName].filter(Boolean).join(' ').trim();
+
+  if (!fullName) {
+    return;
+  }
+
+  try {
+    const { error } = await supabase.auth.updateUser({
+      data: {
+        family_name: payload.familyName,
+        full_name: fullName,
+        given_name: payload.givenName,
+      },
+    });
+
+    if (error) {
+      throw error;
+    }
+  } catch (error) {
+    if (isExpoDevModeEnabled()) {
+      console.warn('[auth:apple] failed to save first-login name metadata', error);
+    }
+  }
+}
+
+export async function loginWithAppleApi(
+  payload: AppleOAuthLoginPayload
+): Promise<SessionActionResult<AppleSupabaseLoginResponse>> {
+  const response = await verifyAppleOAuthWithApi(payload);
+  const token = response.token.trim();
+  const supabaseAccessToken = response.supabase_access_token?.trim() || null;
+  const supabaseRefreshToken = response.supabase_refresh_token?.trim() || null;
+
+  if (!token) {
+    throw new Error('Apple login succeeded, but no API token was returned.');
+  }
+
+  if (!supabaseAccessToken || !supabaseRefreshToken) {
+    throw new Error('Apple login succeeded, but no refreshable Supabase session was returned.');
+  }
+
+  const session = createAuthSession({
+    displayName: payload.displayName,
+    method: 'apple',
+    nextStep: response.next_step,
+    user: response.data.user,
+  });
+
+  try {
+    // Persist the ConnectX token before setSession emits SIGNED_IN so the auth listener
+    // can safely refresh the backend session during the Supabase state change.
+    await persistAuthSession(session, token);
+    await applySupabaseAuthResponse(response);
+    await updateAppleSupabaseMetadata(payload);
+
+    const refreshedSessionResult = await refreshAuthSession(session);
+
+    return {
+      response,
+      session: refreshedSessionResult.session,
+    };
+  } catch (error) {
+    await Promise.allSettled([clearPersistedAuth(), clearSupabaseSession()]);
+    throw error;
+  }
+}
+
 export async function loginWithGoogleApi(
   payload: GoogleOAuthLoginPayload
 ): Promise<SessionActionResult<GoogleOAuthVerifyResponse>> {
@@ -760,10 +1026,11 @@ export async function loginWithGoogleApi(
     persistAuthSession(session, token),
     applySupabaseAuthResponse(response),
   ]);
+  const refreshedSessionResult = await refreshAuthSession(session);
 
   return {
     response,
-    session,
+    session: refreshedSessionResult.session,
   };
 }
 
@@ -799,17 +1066,21 @@ export async function bootstrapLinkedInAuthSession(
     await setSupabaseRealtimeToken(supabaseToken);
 
     const storedSupabaseIdentity = await getStoredSupabaseIdentity();
-    const session = createLinkedInAuthenticatedSession(storedSupabaseIdentity);
+    const session = createLinkedInAuthenticatedSession(
+      storedSupabaseIdentity,
+      payload.nextStep === 'NEED_ONBOARDING' ? false : payload.isOnboarded ?? true
+    );
     const response: LinkedInAuthResult = {
       ...payload,
       supabaseToken,
     };
 
     await persistAuthSession(session, token);
+    const refreshedSessionResult = await refreshAuthSession(session);
 
     return {
       response,
-      session,
+      session: refreshedSessionResult.session,
     };
   } catch (error) {
     await Promise.allSettled([
@@ -1017,10 +1288,11 @@ export async function verifyLoginOtp(
       persistAuthSession(nextSession, response.token),
       applySupabaseAuthResponse(response),
     ]);
+    const refreshedSessionResult = await refreshAuthSession(nextSession);
 
     return {
       response,
-      session: nextSession,
+      session: refreshedSessionResult.session,
     };
   }
 
@@ -1040,10 +1312,11 @@ export async function verifyLoginOtp(
       persistAuthSession(nextSession, response.token),
       applySupabaseAuthResponse(response),
     ]);
+    const refreshedSessionResult = await refreshAuthSession(nextSession);
 
     return {
       response,
-      session: nextSession,
+      session: refreshedSessionResult.session,
     };
   } catch (error) {
     if (error instanceof ApiError && isVerifyWhatsappValidationErrorResponse(error.payload)) {
@@ -1271,7 +1544,7 @@ export async function verifyEmailOtp(
 
 export async function sendWhatsappOtp(
   payload: WhatsappOtpPayload
-): Promise<SessionActionResult<WhatsappOtpMessageResponse>> {
+): Promise<SessionActionResult<WhatsappOtpSuccessResponse>> {
   const { session } = await requireStoredAuthState();
 
   if (isMockAuthFlowEnabled()) {
@@ -1283,10 +1556,32 @@ export async function sendWhatsappOtp(
 
     return persistSessionResult(nextSession, buildMockWhatsappOtpMessage(payload.whatsapp_number));
   }
-  const response = await apiFetch<WhatsappOtpMessageResponse>(AUTH_API.WHATSAPP_SEND_OTP, {
+  const response = await apiFetch<WhatsappOtpSuccessResponse>(AUTH_API.WHATSAPP_SEND_OTP, {
     method: 'POST',
     body: payload as any,
   });
+
+  if (isWhatsappAuthSuccessResponse(response)) {
+    const nextSession = createAuthSession({
+      displayName: session.displayName,
+      method: session.method,
+      nextStep: response.next_step,
+      user: {
+        ...response.data.user,
+        whatsapp_number: response.data.user.whatsapp_number ?? payload.whatsapp_number,
+      },
+    });
+
+    await Promise.all([
+      persistAuthSession(nextSession, response.token),
+      applySupabaseAuthResponse(response),
+    ]);
+
+    return {
+      response,
+      session: nextSession,
+    };
+  }
 
   const nextSession = withFreshWhatsappOtpSession(session, payload.whatsapp_number);
 
@@ -1377,10 +1672,11 @@ export async function verifyWhatsappOtp(
       persistAuthSession(nextSession, response.token),
       applySupabaseAuthResponse(response),
     ]);
+    const refreshedSessionResult = await refreshAuthSession(nextSession);
 
     return {
       response,
-      session: nextSession,
+      session: refreshedSessionResult.session,
     };
   }
 
@@ -1400,10 +1696,11 @@ export async function verifyWhatsappOtp(
       persistAuthSession(nextSession, response.token),
       applySupabaseAuthResponse(response),
     ]);
+    const refreshedSessionResult = await refreshAuthSession(nextSession);
 
     return {
       response,
-      session: nextSession,
+      session: refreshedSessionResult.session,
     };
   } catch (error) {
     if (error instanceof ApiError && isVerifyWhatsappValidationErrorResponse(error.payload)) {
@@ -1427,6 +1724,9 @@ export async function enterWithDevBypassSession() {
   const verifiedAt = new Date().toISOString();
   const session: AuthSession = {
     authPhase: 'authenticated',
+    authSessionSyncedAt: verifiedAt,
+    authSessionSource: 'mock',
+    defaultDiscoveryMode: mockAuthSessionResponse.data.discovery_preferences.default_discovery_mode,
     displayName: 'Dev Explorer',
     email: 'dev-bypass@connectx.local',
     emailOtpCode: null,
@@ -1441,6 +1741,7 @@ export async function enterWithDevBypassSession() {
     method: 'developer-bypass',
     onboardingCompletedAt: verifiedAt,
     pendingWhatsappNumber: null,
+    premium: mockAuthSessionResponse.data.premium,
     shouldAutoSendEmailOtp: false,
     shouldAutoSendLoginOtp: false,
     user: {

@@ -1,12 +1,14 @@
+import type { ViewerContext } from '@features/home/services/discovery-viewer-context';
 import { ApiError, apiFetch } from '@shared/services/api';
 import { isExpoDevModeEnabled } from '@shared/utils/env';
 
-import { mockMatchesListResponse } from '../mock/matches.mock';
 import type {
   MatchAnalysisResponse,
   MatchesListQueryParams,
   MatchesListResponse,
   SpotlightActivationSuccessResponse,
+  WhoLikedMeQueryParams,
+  WhoLikedMeResponse,
 } from '../types/matches.types';
 
 const DEFAULT_LIMIT = 10;
@@ -15,25 +17,11 @@ const MAX_LIMIT = 20;
 export const MATCHES_API = {
   LIST: '/api/v1/matches',
   ANALYSIS: (matchId: string) => `/api/v1/matches/${matchId}/analysis`,
-  SPOTLIGHT_ACTIVATE: '/api/v1/discovery/spotlight/activate',
+  SPOTLIGHT_ACTIVATE: '/api/v1/discovery/boost/activate',
+  WHO_LIKED_ME: '/api/v1/discovery/who-liked-me',
 } as const;
 
-type MockMatchesListMode = 'success';
 type MockSpotlightActivationMode = 'success' | 'no_credit' | 'already_active';
-
-export function getMockMatchesListMode(): MockMatchesListMode | null {
-  const normalized = process.env.EXPO_PUBLIC_MOCK_MATCHES_LIST_RESPONSE?.trim().toLowerCase();
-
-  if (normalized === 'success') {
-    return normalized;
-  }
-
-  return null;
-}
-
-export function isMatchesListMockEnabled() {
-  return isExpoDevModeEnabled() && getMockMatchesListMode() === 'success';
-}
 
 function getMockSpotlightActivationMode(): MockSpotlightActivationMode | null {
   const normalized = process.env.EXPO_PUBLIC_MOCK_SPOTLIGHT_ACTIVATION_RESPONSE?.trim().toLowerCase();
@@ -57,36 +45,58 @@ function normalizeLimit(limit?: number) {
   return Math.max(1, Math.min(MAX_LIMIT, Math.trunc(limit)));
 }
 
-function buildMatchesListPath({ limit, page, status = 'active' }: MatchesListQueryParams = {}) {
+function buildMatchesListPath({
+  limit,
+  page,
+  status = 'active',
+  viewerContext,
+}: MatchesListQueryParams = {}) {
   const params = new URLSearchParams();
 
   params.set('limit', String(normalizeLimit(limit)));
   params.set('page', String(page && page > 0 ? page : 1));
   params.set('status', status);
 
+  if (viewerContext) {
+    params.set('viewer_context', viewerContext);
+  }
+
   return `${MATCHES_API.LIST}?${params.toString()}`;
 }
 
-export async function fetchMatchesList(params: MatchesListQueryParams = {}) {
-  if (isMatchesListMockEnabled()) {
-    const normalizedLimit = normalizeLimit(params.limit);
-    const page = params.page && params.page > 0 ? params.page : 1;
-
-    return {
-      ...mockMatchesListResponse,
-      data: {
-        ...mockMatchesListResponse.data,
-        limit: normalizedLimit,
-        page,
-      },
-    } satisfies MatchesListResponse;
+function buildMatchAnalysisPath(matchId: string, viewerContext?: ViewerContext) {
+  if (!viewerContext) {
+    return MATCHES_API.ANALYSIS(matchId);
   }
 
+  const params = new URLSearchParams();
+
+  params.set('viewer_context', viewerContext);
+
+  return `${MATCHES_API.ANALYSIS(matchId)}?${params.toString()}`;
+}
+
+function buildWhoLikedMePath({ limit, page }: WhoLikedMeQueryParams = {}) {
+  const params = new URLSearchParams();
+
+  params.set('limit', String(normalizeLimit(limit)));
+  params.set('page', String(page && page > 0 ? page : 1));
+
+  return `${MATCHES_API.WHO_LIKED_ME}?${params.toString()}`;
+}
+
+export async function fetchMatchesList(params: MatchesListQueryParams = {}) {
   return apiFetch<MatchesListResponse>(buildMatchesListPath(params));
 }
 
-export async function fetchMatchAnalysis(matchId: string) {
-  return apiFetch<MatchAnalysisResponse>(MATCHES_API.ANALYSIS(matchId));
+export async function fetchMatchAnalysis(matchId: string, viewerContext?: ViewerContext) {
+  // The analysis is computed in well under a second; a request still open after 15s is stuck,
+  // so fail fast and let the person retry instead of showing "Loading" for up to two minutes.
+  return apiFetch<MatchAnalysisResponse>(buildMatchAnalysisPath(matchId, viewerContext), {}, { timeoutMs: 15_000 });
+}
+
+export async function fetchWhoLikedMe(params: WhoLikedMeQueryParams = {}) {
+  return apiFetch<WhoLikedMeResponse>(buildWhoLikedMePath(params));
 }
 
 export async function activateSpotlight() {
@@ -100,7 +110,7 @@ export async function activateSpotlight() {
     if (mockMode === 'success') {
       return {
         success: true,
-        message: 'Spotlight activated.',
+        message: 'Boost activated.',
         data: {
           active: true,
           startedAt: startedAtIso,
@@ -111,9 +121,9 @@ export async function activateSpotlight() {
     }
 
     if (mockMode === 'already_active') {
-      throw new ApiError('Spotlight is already active.', 409, {
+      throw new ApiError('Boost is already active.', 409, {
         success: false,
-        message: 'Spotlight is already active.',
+        message: 'Boost is already active.',
         error: {
           code: 'DISCOVERY_SPOTLIGHT_ALREADY_ACTIVE',
           details: {
@@ -126,9 +136,9 @@ export async function activateSpotlight() {
       });
     }
 
-    throw new ApiError('No spotlights remaining.', 409, {
+    throw new ApiError('No boosts remaining.', 409, {
       success: false,
-      message: 'No spotlights remaining.',
+      message: 'No boosts remaining.',
       error: {
         code: 'DISCOVERY_SPOTLIGHT_REQUIRES_CREDIT',
         details: {

@@ -4,6 +4,36 @@
   "endpoints": [
     {
       "method": "GET",
+      "path": "/me/startup/invitation-options",
+      "file": "get-startup-invitation-options.response.json",
+      "notes": "Returns role, commitment, and equity controls for assigning someone before sending an invite."
+    },
+    {
+      "method": "POST",
+      "path": "/me/startup/invitations",
+      "file": "create-startup-invitation.request.json",
+      "notes": "Request body for sending an outgoing startup invitation with assignment details."
+    },
+    {
+      "method": "DELETE",
+      "path": "/me/startup/invitations/:invitationId",
+      "file": "revoke-startup-invitation.response.json",
+      "notes": "200 success example when an outgoing startup invitation is revoked."
+    },
+    {
+      "method": "PATCH",
+      "path": "/startups/:startupId/team-members/:memberId",
+      "file": "update-team-member.request.json",
+      "notes": "Request body for updating a startup team member role, equity, and commitment."
+    },
+    {
+      "method": "DELETE",
+      "path": "/startups/:startupId/team-members/:memberId",
+      "file": "remove-team-member.response.json",
+      "notes": "200 success example when a startup team member is removed."
+    },
+    {
+      "method": "GET",
       "path": "/me/startup-invitations",
       "file": "get-startup-invitations.response.json",
       "notes": "Returns incoming startup invitations for the authenticated user."

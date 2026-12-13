@@ -1,39 +1,73 @@
 import React from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { Stack, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
+  Keyboard,
   Pressable,
   ScrollView,
   TextInput,
   type TextInputProps,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView, KeyboardAwareScrollView, type KeyboardAwareScrollViewRef } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AppCard, AppText } from '@shared/components';
+import { AppCard, AppText, showAlert } from '@shared/components';
+import { apiFetch } from '@shared/services/api';
 import { cn } from '@shared/utils/cn';
 
-import { useMyProfile, useProfileOptions, useUpdateMyProfile } from '../hooks/use-profile';
+import {
+  useMyProfile,
+  useProfileOptions,
+  useUpdateMyProfile,
+  useUploadProfileImage,
+} from '../hooks/use-profile';
 import { mockMyProfileResponse, mockProfileOptionsResponse } from '../mock/profile.mock';
 import type {
-  MyProfileData,
   MyProfileResponse,
   ProfileAboutSection,
+  ProfileCertificationItem,
   ProfileEducationItem,
   ProfileExperienceItem,
   ProfileOptionsResponse,
+  ProfileTalentData,
   UpdateMyProfileRequest,
 } from '../types/profile.types';
 
 type FormErrors = Partial<Record<keyof UpdateMyProfileRequest, string>>;
-type EditableBackgroundTab = 'experience' | 'education';
+type EditableBackgroundTab = 'certifications' | 'experience' | 'education';
+type EditProfileCardKey = 'identity' | 'about' | 'background' | 'personality';
 type ProfileLocationOption = ProfileOptionsResponse['data']['locations'][number];
+type ProfilePersonalityOption = ProfileOptionsResponse['data']['personalityAndHobbies'][number];
 
 const MAX_PERSONALITY_SELECTIONS = 6;
+
+// Order used to find (and scroll to) the first invalid field on a failed save.
+const ERROR_FIELD_ORDER: (keyof UpdateMyProfileRequest)[] = [
+  'name',
+  'headline',
+  'locationId',
+  'about',
+  'experience',
+  'education',
+  'certifications',
+  'personalityAndHobbyIds',
+];
+
+// Maps each validatable field to the card it lives in, so we can scroll to it.
+const FIELD_TO_CARD: Partial<Record<keyof UpdateMyProfileRequest, EditProfileCardKey>> = {
+  name: 'identity',
+  headline: 'identity',
+  locationId: 'identity',
+  about: 'about',
+  experience: 'background',
+  education: 'background',
+  certifications: 'background',
+  personalityAndHobbyIds: 'personality',
+};
 const profilePalette = {
   accent: '#FF9A3E',
   accentSoft: '#2A2117',
@@ -58,7 +92,7 @@ type ProfileInputProps = TextInputProps & {
 };
 
 function hasUsableProfile(response?: MyProfileResponse) {
-  return typeof response?.data?.id === 'string' && response.data.id.length > 0;
+  return typeof response?.data?.talent?.name === 'string' && response.data.talent.name.length > 0;
 }
 
 function hasUsablePersonalityOptions(response?: ProfileOptionsResponse) {
@@ -78,44 +112,79 @@ function getInitials(name: string) {
     .join('');
 }
 
-function slugifyLocationLabel(value: string) {
-  return value
-    .split(',')[0]
-    ?.trim()
+function normalizeLocationText(value: string | null | undefined) {
+  return (value ?? '')
+    .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '') ?? '';
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s+/g, ' ');
 }
 
-function resolveInitialLocationId(profile: MyProfileData, locations: ProfileLocationOption[]) {
+function getLocationCityName(city: string, country: string) {
+  const trimmedCity = city.trim();
+  const trimmedCountry = country.trim();
+
+  if (!trimmedCity || !trimmedCountry) {
+    return trimmedCity;
+  }
+
+  const citySuffix = `, ${trimmedCountry}`;
+
+  return trimmedCity.toLowerCase().endsWith(citySuffix.toLowerCase())
+    ? trimmedCity.slice(0, -citySuffix.length).trim()
+    : trimmedCity;
+}
+
+function resolveInitialLocationId(profile: ProfileTalentData, locations: ProfileLocationOption[]) {
   const locationId = profile.location.id?.trim();
 
   if (locationId) {
     return locationId;
   }
 
-  const matchingLocation = locations.find(
-    (location) =>
-      location.label === profile.location.display ||
-      location.value === profile.location.city.toLowerCase()
+  const cityName = getLocationCityName(profile.location.city, profile.location.country);
+  const locationCandidates = new Set(
+    [
+      profile.location.display,
+      profile.location.city,
+      cityName,
+      [cityName, profile.location.country].filter(Boolean).join(', '),
+    ]
+      .map(normalizeLocationText)
+      .filter(Boolean)
   );
 
-  return matchingLocation?.value ?? slugifyLocationLabel(profile.location.display);
+  const matchingLocation = locations.find((location) => {
+    const optionCandidates = [
+      location.id,
+      location.value,
+      location.label,
+      location.label.split(',')[0],
+    ].map(normalizeLocationText);
+
+    return optionCandidates.some((candidate) => locationCandidates.has(candidate));
+  });
+
+  // Fall back to an empty selection rather than an unvalidated slug, so the user is
+  // forced to pick a real option and we never submit a locationId the backend rejects.
+  return matchingLocation?.value ?? '';
 }
 
 function buildInitialFormState(
-  profile: MyProfileData,
+  profile: ProfileTalentData,
   locations: ProfileLocationOption[] = mockProfileOptionsResponse.data.locations
 ): UpdateMyProfileRequest {
   return {
     name: profile.name,
     headline: profile.headline,
+    photoUrl: profile.photoUrl,
     locationId: resolveInitialLocationId(profile, locations),
     about: profile.sections.about?.value ?? '',
     personalityAndHobbyIds:
       profile.sections.personalityAndHobbies?.items.map((item) => item.id) ?? [],
     experience: profile.sections.experience?.items ?? [],
     education: profile.sections.education?.items ?? [],
+    certifications: profile.sections.certifications?.items ?? [],
   };
 }
 
@@ -164,20 +233,12 @@ function validateForm(formState: UpdateMyProfileRequest, aboutErrorLabel: string
     nextErrors.personalityAndHobbyIds = 'You can select up to 6 personality and hobby tags.';
   }
 
-  const hasInvalidExperience = formState.experience.some(
-    (item) => !item.title.trim() || !item.organization.trim()
+  const invalidCertificationIndex = formState.certifications.findIndex(
+    (item) => !item.name.trim() || !item.issuer.trim()
   );
 
-  if (hasInvalidExperience) {
-    nextErrors.experience = 'Each experience needs a title and organization.';
-  }
-
-  const hasInvalidEducation = formState.education.some(
-    (item) => !item.degree.trim() || !item.school.trim()
-  );
-
-  if (hasInvalidEducation) {
-    nextErrors.education = 'Each education item needs a degree and school.';
+  if (invalidCertificationIndex >= 0) {
+    nextErrors.certifications = `Certificate ${invalidCertificationIndex + 1} needs a name and issuer.`;
   }
 
   return nextErrors;
@@ -352,30 +413,38 @@ function LocationSelector({
                 {selectedLabel}
               </AppText>
             </View>
-            <Pressable hitSlop={10} onPress={() => onChange('')}>
-              <Ionicons color={profilePalette.textMuted} name="close-circle" size={20} />
+            <Pressable
+              accessibilityRole="button"
+              className="rounded-full border px-3 py-1.5 active:opacity-80"
+              hitSlop={10}
+              onPress={() => onChange('')}
+              style={{ borderColor: profilePalette.accent }}>
+              <AppText className="text-[12px]" style={{ color: profilePalette.accent }} variant="bodyStrong">
+                Change
+              </AppText>
             </Pressable>
           </View>
-        ) : null}
-
-        <View
-          className="flex-row items-center gap-2 rounded-[14px] border px-4"
-          style={{
-            backgroundColor: '#2C2C2C',
-            borderColor: 'rgba(255,255,255,0.1)',
-            minHeight: 46,
-          }}>
-          <Ionicons color={profilePalette.textSoft} name="search-outline" size={16} />
-          <TextInput
-            autoCapitalize="words"
-            className="flex-1 font-body text-[14px]"
-            onChangeText={setSearchTerm}
-            placeholder="Search a city"
-            placeholderTextColor={profilePalette.textSoft}
-            style={{ color: profilePalette.text, letterSpacing: 0 }}
-            value={searchTerm}
-          />
-        </View>
+        ) : (
+          // Search only while no city is picked: a chosen city shows as the chip above.
+          <View
+            className="flex-row items-center gap-2 rounded-[14px] border px-4"
+            style={{
+              backgroundColor: '#2C2C2C',
+              borderColor: 'rgba(255,255,255,0.1)',
+              minHeight: 46,
+            }}>
+            <Ionicons color={profilePalette.textSoft} name="search-outline" size={16} />
+            <TextInput
+              autoCapitalize="words"
+              className="flex-1 font-body text-[14px]"
+              onChangeText={setSearchTerm}
+              placeholder="Search a city"
+              placeholderTextColor={profilePalette.textSoft}
+              style={{ color: profilePalette.text, letterSpacing: 0 }}
+              value={searchTerm}
+            />
+          </View>
+        )}
 
         {hasSearchTerm ? (
           <ScrollView
@@ -435,6 +504,153 @@ function LocationSelector({
   );
 }
 
+function filterPersonalityOptions(options: ProfilePersonalityOption[], searchTerm: string) {
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+
+  if (!normalizedSearch) {
+    return options;
+  }
+
+  return options.filter((option) => option.name.toLowerCase().includes(normalizedSearch));
+}
+
+function PersonalityAndHobbiesSelector({
+  error,
+  onToggle,
+  options,
+  selectedIds,
+}: {
+  error?: string;
+  onToggle: (itemId: string) => void;
+  options: ProfilePersonalityOption[];
+  selectedIds: string[];
+}) {
+  const [searchTerm, setSearchTerm] = React.useState('');
+  const [isExpanded, setIsExpanded] = React.useState(true);
+  const visibleOptions = filterPersonalityOptions(options, searchTerm);
+  const selectedOptions = options.filter((option) => selectedIds.includes(option.id));
+  const hasSearchTerm = searchTerm.trim().length > 0;
+  const hasReachedLimit = selectedIds.length >= MAX_PERSONALITY_SELECTIONS;
+
+  return (
+    <View className="gap-3">
+      {selectedOptions.length > 0 ? (
+        <View className="flex-row flex-wrap gap-2">
+          {selectedOptions.map((option) => (
+            <Pressable
+              key={option.id}
+              className="flex-row items-center gap-1.5 rounded-full border px-3 py-2"
+              onPress={() => onToggle(option.id)}
+              style={{
+                backgroundColor: profilePalette.selected,
+                borderColor: profilePalette.accent,
+              }}>
+              <AppText
+                className="text-[13px]"
+                style={{ color: profilePalette.accent }}
+                variant="bodyStrong">
+                {option.name}
+              </AppText>
+              <Ionicons color={profilePalette.accent} name="close-circle" size={17} />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
+      <View
+        className="gap-2 rounded-[16px] border p-3"
+        style={{
+          backgroundColor: profilePalette.field,
+          borderColor: error ? profilePalette.danger : profilePalette.border,
+        }}>
+        <View
+          className="flex-row items-center gap-2 rounded-[14px] border px-4"
+          style={{
+            backgroundColor: '#2C2C2C',
+            borderColor: 'rgba(255,255,255,0.1)',
+            minHeight: 46,
+          }}>
+          <Ionicons color={profilePalette.textSoft} name="search-outline" size={16} />
+          <TextInput
+            autoCapitalize="words"
+            autoCorrect={false}
+            className="flex-1 font-body text-[14px]"
+            onChangeText={setSearchTerm}
+            onFocus={() => setIsExpanded(true)}
+            placeholder="Search personality or hobbies"
+            placeholderTextColor={profilePalette.textSoft}
+            style={{ color: profilePalette.text, letterSpacing: 0 }}
+            value={searchTerm}
+          />
+          {hasSearchTerm ? (
+            <Pressable hitSlop={10} onPress={() => setSearchTerm('')}>
+              <Ionicons color={profilePalette.textMuted} name="close-circle" size={18} />
+            </Pressable>
+          ) : (
+            <Pressable hitSlop={10} onPress={() => setIsExpanded((current) => !current)}>
+              <Ionicons
+                color={profilePalette.textMuted}
+                name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                size={18}
+              />
+            </Pressable>
+          )}
+        </View>
+
+        {isExpanded ? (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+            style={{ maxHeight: 240 }}>
+            <View className="gap-1">
+              {visibleOptions.map((option) => {
+                const isSelected = selectedIds.includes(option.id);
+                const isDisabled = !isSelected && hasReachedLimit;
+
+                return (
+                  <Pressable
+                    key={option.id}
+                    className="flex-row items-center justify-between gap-3 rounded-[14px] px-3 py-3"
+                    disabled={isDisabled}
+                    onPress={() => onToggle(option.id)}
+                    style={{
+                      backgroundColor: isSelected ? profilePalette.accentSoft : '#2C2C2C',
+                      opacity: isDisabled ? 0.45 : 1,
+                    }}>
+                    <AppText
+                      className="flex-1 text-[14px]"
+                      style={{ color: isSelected ? profilePalette.accent : profilePalette.text }}
+                      variant="bodyStrong">
+                      {option.name}
+                    </AppText>
+                    {isSelected ? (
+                      <Ionicons color={profilePalette.accent} name="checkmark" size={18} />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+            {hasSearchTerm && visibleOptions.length === 0 ? (
+              <View className="px-4 py-6">
+                <AppText align="center" tone="muted">
+                  {`No results for "${searchTerm}"`}
+                </AppText>
+              </View>
+            ) : null}
+          </ScrollView>
+        ) : null}
+      </View>
+
+      {error ? (
+        <AppText className="text-[12px]" tone="danger" variant="code">
+          {error}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
 function BackgroundTabButton({
   active,
   label,
@@ -464,10 +680,12 @@ function BackgroundTabButton({
 }
 
 function BackgroundEditorHeader({
+  disabled,
   icon,
   label,
   onAdd,
 }: {
+  disabled?: boolean;
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   onAdd: () => void;
@@ -482,8 +700,13 @@ function BackgroundEditorHeader({
       </View>
       <Pressable
         className="min-h-9 flex-row items-center gap-1.5 rounded-full border px-3 active:opacity-80"
+        disabled={disabled}
         onPress={onAdd}
-        style={{ backgroundColor: profilePalette.accentSoft, borderColor: profilePalette.accent }}>
+        style={{
+          backgroundColor: profilePalette.accentSoft,
+          borderColor: profilePalette.accent,
+          opacity: disabled ? 0.7 : 1,
+        }}>
         <Ionicons color={profilePalette.accent} name="add" size={16} />
         <AppText className="text-[12px]" style={{ color: profilePalette.accent }} variant="bodyStrong">
           Add
@@ -529,11 +752,139 @@ function sanitizeEducation(items: ProfileEducationItem[]) {
   }));
 }
 
+function sanitizeCertifications(items: ProfileCertificationItem[]) {
+  return items.map((item) => ({
+    ...item,
+    name: sanitizeRequiredText(item.name),
+    issuer: sanitizeRequiredText(item.issuer),
+    date: sanitizeOptionalText(item.date),
+    link: sanitizeOptionalText(item.link),
+    logoUrl: sanitizeOptionalText(item.logoUrl),
+  }));
+}
+
+type OrganizationSuggestion = {
+  logo_url: string | null;
+  name: string;
+  source: string;
+};
+
+// Company / school name with the backend's suggestions (#141): picking one also sets its logo;
+// typing a name of one's own clears the logo, which belonged to the previous name.
+function OrganizationInput({
+  label,
+  logoUrl,
+  onChangeName,
+  onSelect,
+  placeholder,
+  type,
+  value,
+}: {
+  label: string;
+  logoUrl?: string | null;
+  onChangeName: (value: string) => void;
+  onSelect: (suggestion: OrganizationSuggestion) => void;
+  placeholder: string;
+  type: 'company' | 'school';
+  value: string;
+}) {
+  const [isFocused, setIsFocused] = React.useState(false);
+  const [suggestions, setSuggestions] = React.useState<OrganizationSuggestion[]>([]);
+  const query = value.trim();
+
+  React.useEffect(() => {
+    if (!isFocused || query.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+
+    let isCancelled = false;
+    const timer = setTimeout(() => {
+      apiFetch<{ data?: OrganizationSuggestion[] }>(
+        `/api/v1/organizations/suggest?q=${encodeURIComponent(query.slice(0, 80))}&type=${type}`
+      )
+        .then((response) => {
+          if (!isCancelled) setSuggestions(response.data ?? []);
+        })
+        .catch(() => {
+          if (!isCancelled) setSuggestions([]);
+        });
+    }, 300);
+
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isFocused, query, type]);
+
+  const visibleSuggestions = isFocused ? suggestions.filter((suggestion) => suggestion.name !== value) : [];
+  const currentLogoUrl = logoUrl?.trim() || null;
+
+  return (
+    <View className="gap-2">
+      <ProfileInput
+        autoCapitalize="words"
+        label={label}
+        onBlur={() => setIsFocused(false)}
+        onChangeText={onChangeName}
+        onFocus={() => setIsFocused(true)}
+        placeholder={placeholder}
+        value={value}
+      />
+      {visibleSuggestions.length ? (
+        <View
+          className="overflow-hidden rounded-[16px] border"
+          style={{ backgroundColor: '#2C2C2C', borderColor: profilePalette.border }}>
+          {visibleSuggestions.map((suggestion, index) => (
+            <Pressable
+              key={`${suggestion.name}-${index}`}
+              className="min-h-12 flex-row items-center gap-3 px-3 py-2 active:opacity-70"
+              onPress={() => {
+                onSelect(suggestion);
+                setSuggestions([]);
+                Keyboard.dismiss();
+              }}
+              style={index > 0 ? { borderTopColor: profilePalette.borderSoft, borderTopWidth: 1 } : undefined}>
+              <OrganizationLogo uri={suggestion.logo_url} />
+              <AppText className="flex-1 text-[14px]" numberOfLines={1}>
+                {suggestion.name}
+              </AppText>
+            </Pressable>
+          ))}
+        </View>
+      ) : currentLogoUrl ? (
+        <View className="flex-row items-center gap-2">
+          <OrganizationLogo uri={currentLogoUrl} />
+          <AppText className="text-[12px]" tone="muted">
+            Logo added
+          </AppText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function OrganizationLogo({ uri }: { uri: string | null }) {
+  return (
+    <View
+      className="h-8 w-8 items-center justify-center overflow-hidden rounded-[8px]"
+      style={{ backgroundColor: profilePalette.field }}>
+      {uri ? (
+        <Image contentFit="cover" source={{ uri }} style={{ height: '100%', width: '100%' }} />
+      ) : (
+        <Ionicons color={profilePalette.textSoft} name="business-outline" size={16} />
+      )}
+    </View>
+  );
+}
+
 function ExperienceEditor({
+  disabled,
   error,
   items,
   onChange,
 }: {
+  disabled?: boolean;
   error?: string;
   items: ProfileExperienceItem[];
   onChange: (items: ProfileExperienceItem[]) => void;
@@ -549,6 +900,7 @@ function ExperienceEditor({
   return (
     <View className="gap-4">
       <BackgroundEditorHeader
+        disabled={disabled}
         icon="briefcase-outline"
         label={`Experience (${items.length})`}
         onAdd={() => onChange([...items, { title: '', organization: '', period: '', location: '' }])}
@@ -564,7 +916,7 @@ function ExperienceEditor({
               <AppText className="text-[13px]" tone="muted" variant="label">
                 Experience {index + 1}
               </AppText>
-              <Pressable hitSlop={10} onPress={() => removeItem(index)}>
+              <Pressable disabled={disabled} hitSlop={10} onPress={() => removeItem(index)}>
                 <Ionicons color={profilePalette.danger} name="trash-outline" size={18} />
               </Pressable>
             </View>
@@ -572,14 +924,18 @@ function ExperienceEditor({
               autoCapitalize="words"
               label="Title"
               onChangeText={(value) => updateItem(index, { title: value })}
-              placeholder="Growth Lead"
+              placeholder="e.g. Growth Lead"
               value={item.title}
             />
-            <ProfileInput
-              autoCapitalize="words"
+            <OrganizationInput
               label="Organization"
-              onChangeText={(value) => updateItem(index, { organization: value })}
+              logoUrl={item.companyLogo}
+              onChangeName={(value) => updateItem(index, { companyLogo: null, organization: value })}
+              onSelect={(suggestion) =>
+                updateItem(index, { companyLogo: suggestion.logo_url, organization: suggestion.name })
+              }
               placeholder="Company name"
+              type="company"
               value={item.organization}
             />
             <View className="flex-row gap-3">
@@ -587,7 +943,7 @@ function ExperienceEditor({
                 autoCapitalize="words"
                 label="Period"
                 onChangeText={(value) => updateItem(index, { period: value })}
-                placeholder="2023 - Present"
+                placeholder="e.g. 2023 - Present"
                 shellClassName="flex-1"
                 value={item.period ?? ''}
               />
@@ -595,19 +951,11 @@ function ExperienceEditor({
                 autoCapitalize="words"
                 label="Location"
                 onChangeText={(value) => updateItem(index, { location: value })}
-                placeholder="Jakarta"
+                placeholder="e.g. Jakarta"
                 shellClassName="flex-1"
                 value={item.location ?? ''}
               />
             </View>
-            <ProfileInput
-              autoCapitalize="none"
-              autoCorrect={false}
-              label="Logo URL"
-              onChangeText={(value) => updateItem(index, { companyLogo: value })}
-              placeholder="https://..."
-              value={item.companyLogo ?? ''}
-            />
           </View>
         ))
       ) : (
@@ -631,10 +979,12 @@ function ExperienceEditor({
 }
 
 function EducationEditor({
+  disabled,
   error,
   items,
   onChange,
 }: {
+  disabled?: boolean;
   error?: string;
   items: ProfileEducationItem[];
   onChange: (items: ProfileEducationItem[]) => void;
@@ -650,6 +1000,7 @@ function EducationEditor({
   return (
     <View className="gap-4">
       <BackgroundEditorHeader
+        disabled={disabled}
         icon="school-outline"
         label={`Education (${items.length})`}
         onAdd={() => onChange([...items, { degree: '', school: '', field: '', period: '' }])}
@@ -665,7 +1016,7 @@ function EducationEditor({
               <AppText className="text-[13px]" tone="muted" variant="label">
                 Education {index + 1}
               </AppText>
-              <Pressable hitSlop={10} onPress={() => removeItem(index)}>
+              <Pressable disabled={disabled} hitSlop={10} onPress={() => removeItem(index)}>
                 <Ionicons color={profilePalette.danger} name="trash-outline" size={18} />
               </Pressable>
             </View>
@@ -673,14 +1024,16 @@ function EducationEditor({
               autoCapitalize="words"
               label="Degree"
               onChangeText={(value) => updateItem(index, { degree: value })}
-              placeholder="Bachelor of Business Administration"
+              placeholder="e.g. Bachelor of Business Administration"
               value={item.degree}
             />
-            <ProfileInput
-              autoCapitalize="words"
+            <OrganizationInput
               label="School"
-              onChangeText={(value) => updateItem(index, { school: value })}
+              logoUrl={item.schoolLogo}
+              onChangeName={(value) => updateItem(index, { school: value, schoolLogo: null })}
+              onSelect={(suggestion) => updateItem(index, { school: suggestion.name, schoolLogo: suggestion.logo_url })}
               placeholder="University name"
+              type="school"
               value={item.school}
             />
             <View className="flex-row gap-3">
@@ -688,7 +1041,7 @@ function EducationEditor({
                 autoCapitalize="words"
                 label="Field"
                 onChangeText={(value) => updateItem(index, { field: value })}
-                placeholder="Product"
+                placeholder="e.g. Product"
                 shellClassName="flex-1"
                 value={item.field ?? ''}
               />
@@ -696,19 +1049,11 @@ function EducationEditor({
                 autoCapitalize="words"
                 label="Period"
                 onChangeText={(value) => updateItem(index, { period: value })}
-                placeholder="2017 - 2021"
+                placeholder="e.g. 2017 - 2021"
                 shellClassName="flex-1"
                 value={item.period ?? ''}
               />
             </View>
-            <ProfileInput
-              autoCapitalize="none"
-              autoCorrect={false}
-              label="Logo URL"
-              onChangeText={(value) => updateItem(index, { schoolLogo: value })}
-              placeholder="https://..."
-              value={item.schoolLogo ?? ''}
-            />
           </View>
         ))
       ) : (
@@ -731,17 +1076,116 @@ function EducationEditor({
   );
 }
 
+function CertificationEditor({
+  disabled,
+  error,
+  items,
+  onChange,
+}: {
+  disabled?: boolean;
+  error?: string;
+  items: ProfileCertificationItem[];
+  onChange: (items: ProfileCertificationItem[]) => void;
+}) {
+  function updateItem(index: number, patch: Partial<ProfileCertificationItem>) {
+    onChange(items.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)));
+  }
+
+  function removeItem(index: number) {
+    onChange(items.filter((_item, itemIndex) => itemIndex !== index));
+  }
+
+  return (
+    <View className="gap-4">
+      <BackgroundEditorHeader
+        disabled={disabled}
+        icon="ribbon-outline"
+        label={`Certificates (${items.length})`}
+        onAdd={() => onChange([...items, { name: '', issuer: '', date: '', link: '' }])}
+      />
+
+      {items.length ? (
+        items.map((item, index) => (
+          <View
+            key={item.id ?? `certification-${index}`}
+            className="gap-4 rounded-[18px] border p-4"
+            style={{ backgroundColor: '#252525', borderColor: profilePalette.border }}>
+            <View className="flex-row items-center justify-between gap-3">
+              <AppText className="text-[13px]" tone="muted" variant="label">
+                Certificate {index + 1}
+              </AppText>
+              <Pressable disabled={disabled} hitSlop={10} onPress={() => removeItem(index)}>
+                <Ionicons color={profilePalette.danger} name="trash-outline" size={18} />
+              </Pressable>
+            </View>
+            <ProfileInput
+              autoCapitalize="words"
+              label="Certificate name"
+              onChangeText={(value) => updateItem(index, { name: value })}
+              placeholder="e.g. AWS Certified Solutions Architect"
+              value={item.name}
+            />
+            <ProfileInput
+              autoCapitalize="words"
+              label="Issuer"
+              onChangeText={(value) => updateItem(index, { issuer: value })}
+              placeholder="e.g. Amazon Web Services"
+              value={item.issuer}
+            />
+            <View className="flex-row gap-3">
+              <ProfileInput
+                autoCapitalize="sentences"
+                label="Date"
+                onChangeText={(value) => updateItem(index, { date: value })}
+                placeholder="e.g. 2024"
+                shellClassName="flex-1"
+                value={item.date ?? ''}
+              />
+            </View>
+            <ProfileInput
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              label="Proof URL"
+              onChangeText={(value) => updateItem(index, { link: value })}
+              placeholder="https://..."
+              value={item.link ?? ''}
+            />
+          </View>
+        ))
+      ) : (
+        <View
+          className="items-center gap-2 rounded-[16px] border px-4 py-6"
+          style={{ backgroundColor: '#252525', borderColor: profilePalette.border }}>
+          <Ionicons color={profilePalette.textSoft} name="ribbon-outline" size={24} />
+          <AppText align="center" className="text-[13px]" tone="muted">
+            Add certificates so matches can verify your credentials.
+          </AppText>
+        </View>
+      )}
+
+      {error ? (
+        <AppText className="text-[12px]" tone="danger" variant="code">
+          {error}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
 export function EditProfileScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const myProfileQuery = useMyProfile();
   const optionsQuery = useProfileOptions();
   const updateProfileMutation = useUpdateMyProfile();
+  const uploadProfileImageMutation = useUploadProfileImage();
   const profileResponse = myProfileQuery.data;
-  const profile =
-    profileResponse && hasUsableProfile(profileResponse)
-      ? profileResponse.data
-      : mockMyProfileResponse.data;
+  const isShowingRealProfile = Boolean(profileResponse && hasUsableProfile(profileResponse));
+  const profile = isShowingRealProfile
+    ? (profileResponse as MyProfileResponse).data
+    : mockMyProfileResponse.data;
+  const talent = profile.talent;
   const profileOptionsResponse = optionsQuery.data;
   const options = profileOptionsResponse && hasUsablePersonalityOptions(profileOptionsResponse)
     ? profileOptionsResponse.data.personalityAndHobbies
@@ -749,18 +1193,56 @@ export function EditProfileScreen() {
   const locationOptions = profileOptionsResponse && hasUsableLocationOptions(profileOptionsResponse)
     ? profileOptionsResponse.data.locations
     : mockProfileOptionsResponse.data.locations;
-  const [formState, setFormState] = React.useState(() => buildInitialFormState(profile, locationOptions));
+  const [formState, setFormState] = React.useState(() => buildInitialFormState(talent, locationOptions));
   const [formErrors, setFormErrors] = React.useState<FormErrors>({});
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [backgroundTab, setBackgroundTab] = React.useState<EditableBackgroundTab>('experience');
-  const aboutCopy = getAboutCopy(profile.sections.about);
-  const isStartupOwnerProfile = Boolean(profile.startup);
+  const aboutCopy = getAboutCopy(talent.sections.about);
+  const scrollViewRef = React.useRef<KeyboardAwareScrollViewRef>(null);
+  const cardOffsetsRef = React.useRef<Partial<Record<EditProfileCardKey, number>>>({});
+  const isDirtyRef = React.useRef(false);
+  const hasSeededRealProfileRef = React.useRef(false);
 
   React.useEffect(() => {
-    setFormState(buildInitialFormState(profile, locationOptions));
+    // Protect the user's edits from being clobbered by a background refetch — but only
+    // once we've seeded the form from real profile data at least once. Before that, the
+    // form holds mock placeholders, so we still let real data replace them when it lands
+    // (otherwise an early edit would pin the form to mock values and save them).
+    if (isDirtyRef.current && hasSeededRealProfileRef.current) {
+      return;
+    }
+
+    setFormState(buildInitialFormState(talent, locationOptions));
     setFormErrors({});
     setSubmitError(null);
-  }, [locationOptions, profile]);
+
+    if (isShowingRealProfile) {
+      hasSeededRealProfileRef.current = true;
+      isDirtyRef.current = false;
+    }
+  }, [isShowingRealProfile, locationOptions, talent]);
+
+  function handleBack() {
+    if (!isDirtyRef.current) {
+      router.back();
+      return;
+    }
+
+    showAlert('Discard changes?', 'Your unsaved profile changes will be lost.', [
+      { style: 'cancel', text: 'Keep editing' },
+      { onPress: () => router.back(), style: 'destructive', text: 'Discard' },
+    ]);
+  }
+
+  function scrollToFirstError(errors: FormErrors) {
+    const firstField = ERROR_FIELD_ORDER.find((field) => errors[field]);
+    const cardKey = firstField ? FIELD_TO_CARD[firstField] : undefined;
+    const offset = cardKey ? cardOffsetsRef.current[cardKey] : undefined;
+
+    if (typeof offset === 'number') {
+      scrollViewRef.current?.scrollTo({ animated: true, y: Math.max(offset - 16, 0) });
+    }
+  }
 
   const selectedPersonalityIds = formState.personalityAndHobbyIds ?? [];
   const selectedCount = selectedPersonalityIds.length;
@@ -769,6 +1251,7 @@ export function EditProfileScreen() {
     field: K,
     value: UpdateMyProfileRequest[K]
   ) {
+    isDirtyRef.current = true;
     setFormState((current) => ({
       ...current,
       [field]: value,
@@ -806,17 +1289,21 @@ export function EditProfileScreen() {
     const payload: UpdateMyProfileRequest = {
       name: formState.name.trim(),
       headline: formState.headline.trim(),
+      photoUrl: formState.photoUrl?.trim() || null,
       locationId: formState.locationId.trim(),
       about: formState.about.trim(),
-      ...(isStartupOwnerProfile ? {} : { personalityAndHobbyIds: selectedPersonalityIds }),
+      personalityAndHobbyIds: selectedPersonalityIds,
       experience: sanitizeExperience(formState.experience),
       education: sanitizeEducation(formState.education),
+      certifications: sanitizeCertifications(formState.certifications),
     };
 
     const validationErrors = validateForm(payload, aboutCopy.errorLabel);
 
     if (Object.keys(validationErrors).length > 0) {
       setFormErrors(validationErrors);
+      setSubmitError('Please fix the highlighted fields and try again.');
+      scrollToFirstError(validationErrors);
       return;
     }
 
@@ -824,19 +1311,66 @@ export function EditProfileScreen() {
 
     try {
       await updateProfileMutation.mutateAsync(payload);
+      isDirtyRef.current = false;
       router.back();
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Unable to save profile changes.');
     }
   }
 
-  const initials = getInitials(profile.name);
+  async function handlePickProfileImage() {
+    if (
+      uploadProfileImageMutation.isPending ||
+      updateProfileMutation.isPending
+    ) {
+      return;
+    }
+
+    setSubmitError(null);
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      allowsEditing: true,
+      allowsMultipleSelection: false,
+      aspect: [1, 1],
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.8,
+      selectionLimit: 1,
+    });
+
+    if (result.canceled) {
+      return;
+    }
+
+    const asset = result.assets[0];
+
+    if (!asset?.uri) {
+      setSubmitError('The selected image could not be read.');
+      return;
+    }
+
+    try {
+      const uploadedImage = await uploadProfileImageMutation.mutateAsync({
+        fileName: asset.fileName ?? null,
+        mimeType: asset.mimeType ?? null,
+        uri: asset.uri,
+      });
+
+      updateField('photoUrl', uploadedImage.url);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Unable to upload this image right now.');
+    }
+  }
+
+  const initials = getInitials(talent.name);
+  const profilePhotoUrl = formState.photoUrl?.trim() || null;
+  const isUploadingProfileImage = uploadProfileImageMutation.isPending;
+  const isSavingProfile = updateProfileMutation.isPending || isUploadingProfileImage;
 
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
         className="flex-1"
         style={{ backgroundColor: profilePalette.canvas }}>
         <View
@@ -849,7 +1383,7 @@ export function EditProfileScreen() {
           <Pressable
             className="h-11 w-11 items-center justify-center rounded-full border active:opacity-80"
             hitSlop={12}
-            onPress={() => router.back()}
+            onPress={handleBack}
             style={{
               backgroundColor: profilePalette.field,
               borderColor: profilePalette.border,
@@ -873,7 +1407,8 @@ export function EditProfileScreen() {
           )}
         </View>
 
-        <ScrollView
+        <KeyboardAwareScrollView bottomOffset={240}
+          ref={scrollViewRef}
           className="flex-1"
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{
@@ -883,12 +1418,15 @@ export function EditProfileScreen() {
           }}>
           <AppCard
             className="gap-6"
+            onLayout={(event) => {
+              cardOffsetsRef.current.identity = event.nativeEvent.layout.y;
+            }}
             style={{ backgroundColor: profilePalette.field, borderColor: profilePalette.border }}>
             <View className="flex-row items-center gap-4">
-              {profile.photoUrl ? (
+              {profilePhotoUrl ? (
                 <Image
                   contentFit="cover"
-                  source={{ uri: profile.photoUrl }}
+                  source={{ uri: profilePhotoUrl }}
                   style={{
                     borderColor: profilePalette.accent,
                     borderRadius: 999,
@@ -923,6 +1461,52 @@ export function EditProfileScreen() {
                 <AppText className="text-[13px] leading-5" tone="muted">
                   Your name, headline, and location appear across matches and chat.
                 </AppText>
+                <View className="mt-2 flex-row flex-wrap gap-2">
+                  <Pressable
+                    accessibilityRole="button"
+                    className="h-9 flex-row items-center justify-center gap-2 rounded-[12px] border px-3"
+                    disabled={isSavingProfile}
+                    onPress={handlePickProfileImage}
+                    style={{
+                      backgroundColor: profilePalette.selected,
+                      borderColor: profilePalette.accent,
+                      opacity: isSavingProfile ? 0.7 : 1,
+                    }}>
+                    {isUploadingProfileImage ? (
+                      <ActivityIndicator color={profilePalette.accent} size="small" />
+                    ) : (
+                      <Ionicons color={profilePalette.accent} name="image-outline" size={16} />
+                    )}
+                    <AppText
+                      className="text-[12px]"
+                      style={{ color: profilePalette.accent }}
+                      variant="bodyStrong">
+                      {isUploadingProfileImage
+                        ? 'Uploading...'
+                        : profilePhotoUrl
+                          ? 'Change Photo'
+                          : 'Upload Photo'}
+                    </AppText>
+                  </Pressable>
+
+                  {profilePhotoUrl ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      className="h-9 flex-row items-center justify-center gap-2 rounded-[12px] border px-3"
+                      disabled={isSavingProfile}
+                      onPress={() => updateField('photoUrl', null)}
+                      style={{
+                        backgroundColor: profilePalette.field,
+                        borderColor: profilePalette.border,
+                        opacity: isSavingProfile ? 0.7 : 1,
+                      }}>
+                      <Ionicons color={profilePalette.textMuted} name="trash-outline" size={15} />
+                      <AppText className="text-[12px]" tone="muted" variant="bodyStrong">
+                        Remove
+                      </AppText>
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
             </View>
 
@@ -958,6 +1542,9 @@ export function EditProfileScreen() {
 
           <AppCard
             className="mt-4 gap-5"
+            onLayout={(event) => {
+              cardOffsetsRef.current.about = event.nativeEvent.layout.y;
+            }}
             style={{ backgroundColor: profilePalette.field, borderColor: profilePalette.border }}>
             <View className="gap-1">
               <AppText variant="subtitle">{aboutCopy.label}</AppText>
@@ -980,9 +1567,12 @@ export function EditProfileScreen() {
 
           <AppCard
             className="mt-4 gap-5"
+            onLayout={(event) => {
+              cardOffsetsRef.current.background = event.nativeEvent.layout.y;
+            }}
             style={{ backgroundColor: profilePalette.field, borderColor: profilePalette.border }}>
             <View className="gap-1">
-              <AppText variant="subtitle">Experience & Education</AppText>
+              <AppText variant="subtitle">Experience, Education & Certificates</AppText>
               <AppText className="text-[13px]" tone="muted">
                 Add the background people will scan before matching.
               </AppText>
@@ -1001,26 +1591,42 @@ export function EditProfileScreen() {
                 label="Education"
                 onPress={() => setBackgroundTab('education')}
               />
+              <BackgroundTabButton
+                active={backgroundTab === 'certifications'}
+                label="Certificates"
+                onPress={() => setBackgroundTab('certifications')}
+              />
             </View>
 
             {backgroundTab === 'experience' ? (
               <ExperienceEditor
+                disabled={isSavingProfile}
                 error={formErrors.experience}
                 items={formState.experience}
                 onChange={(items) => updateField('experience', items)}
               />
-            ) : (
+            ) : backgroundTab === 'education' ? (
               <EducationEditor
+                disabled={isSavingProfile}
                 error={formErrors.education}
                 items={formState.education}
                 onChange={(items) => updateField('education', items)}
               />
+            ) : (
+              <CertificationEditor
+                disabled={isSavingProfile}
+                error={formErrors.certifications}
+                items={formState.certifications}
+                onChange={(items) => updateField('certifications', items)}
+              />
             )}
           </AppCard>
 
-          {!isStartupOwnerProfile ? (
-            <AppCard
+          <AppCard
               className="mt-4 gap-5"
+              onLayout={(event) => {
+                cardOffsetsRef.current.personality = event.nativeEvent.layout.y;
+              }}
               style={{ backgroundColor: profilePalette.field, borderColor: profilePalette.border }}>
               <View className="flex-row items-center justify-between gap-3">
                 <View className="flex-row items-center gap-2">
@@ -1045,80 +1651,42 @@ export function EditProfileScreen() {
                 </View>
               </View>
 
-              <View className="flex-row flex-wrap gap-3">
-                {options.map((item) => {
-                  const isSelected = selectedPersonalityIds.includes(item.id);
-                  const isDisabled = !isSelected && selectedCount >= MAX_PERSONALITY_SELECTIONS;
+              <PersonalityAndHobbiesSelector
+                error={formErrors.personalityAndHobbyIds}
+                onToggle={togglePersonalityAndHobby}
+                options={options}
+                selectedIds={selectedPersonalityIds}
+              />
+          </AppCard>
 
-                  return (
-                    <Pressable
-                      key={item.id}
-                      className="flex-row items-center gap-2.5 rounded-[14px] border px-3.5 py-3"
-                      disabled={isDisabled}
-                      onPress={() => togglePersonalityAndHobby(item.id)}
-                      style={{
-                        backgroundColor: isSelected
-                          ? profilePalette.selected
-                          : profilePalette.field,
-                        borderColor: isSelected ? profilePalette.accent : profilePalette.border,
-                        minWidth: '48%',
-                        opacity: isDisabled ? 0.45 : 1,
-                        width: '48%',
-                      }}>
-                      <View
-                        className="items-center justify-center rounded-full border"
-                        style={{
-                          backgroundColor: isSelected ? profilePalette.accent : 'transparent',
-                          borderColor: isSelected ? profilePalette.accent : profilePalette.textSoft,
-                          height: 20,
-                          width: 20,
-                        }}>
-                        {isSelected ? (
-                          <Ionicons color={profilePalette.buttonText} name="checkmark" size={14} />
-                        ) : null}
-                      </View>
-                      <AppText
-                        className="flex-1 text-[13px] leading-5"
-                        style={{ color: isSelected ? profilePalette.accent : profilePalette.textMuted }}>
-                        {item.name}
-                      </AppText>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {formErrors.personalityAndHobbyIds ? (
-                <AppText className="text-[12px]" tone="danger" variant="code">
-                  {formErrors.personalityAndHobbyIds}
-                </AppText>
-              ) : null}
-
-              {submitError ? (
-                <AppText className="text-[12px]" tone="danger" variant="code">
-                  {submitError}
-                </AppText>
-              ) : null}
-            </AppCard>
-          ) : submitError ? (
-            <AppText className="mt-4 text-[12px]" tone="danger" variant="code">
-              {submitError}
-            </AppText>
+          {submitError ? (
+            <View
+              className="mt-4 flex-row items-center gap-2 rounded-[14px] border px-4 py-3"
+              style={{
+                backgroundColor: 'rgba(255, 90, 103, 0.12)',
+                borderColor: profilePalette.danger,
+              }}>
+              <Ionicons color={profilePalette.danger} name="alert-circle-outline" size={18} />
+              <AppText className="flex-1 text-[13px]" style={{ color: profilePalette.danger }}>
+                {submitError}
+              </AppText>
+            </View>
           ) : null}
 
           <View className="mt-5 flex-row gap-3 pt-1">
             <ActionButton
-              disabled={updateProfileMutation.isPending}
+              disabled={isSavingProfile}
               label="Cancel"
-              onPress={() => router.back()}
+              onPress={handleBack}
             />
             <Pressable
               className="h-12 flex-1 flex-row items-center justify-center gap-2 rounded-[12px] border"
-              disabled={updateProfileMutation.isPending}
+              disabled={isSavingProfile}
               onPress={handleSave}
               style={{
                 backgroundColor: profilePalette.accent,
                 borderColor: profilePalette.accent,
-                opacity: updateProfileMutation.isPending ? 0.7 : 1,
+                opacity: isSavingProfile ? 0.7 : 1,
               }}>
               {updateProfileMutation.isPending ? (
                 <ActivityIndicator color={profilePalette.buttonText} size="small" />
@@ -1135,7 +1703,7 @@ export function EditProfileScreen() {
               )}
             </Pressable>
           </View>
-        </ScrollView>
+        </KeyboardAwareScrollView>
       </KeyboardAvoidingView>
     </>
   );

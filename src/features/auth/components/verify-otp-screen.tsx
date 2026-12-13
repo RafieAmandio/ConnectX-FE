@@ -1,7 +1,9 @@
-import { Image } from 'expo-image';
+import { Ionicons } from '@expo/vector-icons';
 import { Redirect, Stack, useRouter } from 'expo-router';
 import React from 'react';
-import { Keyboard, KeyboardAvoidingView, Platform, Pressable, TextInput, TouchableOpacity, View } from 'react-native';
+import { Keyboard, Pressable, TextInput, TouchableOpacity, View } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppButton, AppText } from '@shared/components';
 import { ApiError } from '@shared/services/api';
@@ -40,6 +42,7 @@ function maskWhatsappNumber(value: string) {
 
 export function VerifyOtpScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const {
     authPhase,
     isHydrated,
@@ -96,6 +99,8 @@ export function VerifyOtpScreen() {
       const result = await verifyWhatsappOtp({ otp_code: otpCode });
 
       if ('errors' in result.response) {
+        // Clear the code so the 6-digit auto-submit does not retry the same wrong code.
+        setOtpCode('');
         setStatusTone('danger');
         setOtpError(result.response.errors.otp_code?.[0] ?? result.response.message);
         setStatusMessage(result.response.message);
@@ -112,6 +117,7 @@ export function VerifyOtpScreen() {
 
       router.replace(getRouteForAuthPhase(result.session.authPhase));
     } catch (error: unknown) {
+      setOtpCode('');
       setStatusTone('danger');
 
       if (error instanceof ApiError && error.payload) {
@@ -149,23 +155,22 @@ export function VerifyOtpScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       className="flex-1"
       style={{ backgroundColor: CANVAS_BG }}
     >
       <Stack.Screen options={{ headerShown: false }} />
       <Pressable className="flex-1" onPress={Keyboard.dismiss} accessible={false}>
-        <View className="flex-1 px-5 pt-16 pb-8">
+        <View
+          className="flex-1 px-5 pt-16"
+          style={{ paddingBottom: Math.max(insets.bottom + 24, 32) }}>
 
           <TouchableOpacity
             onPress={() => router.replace({ pathname: '/verify-whatsapp', params: { reset: 'true' } })}
             className="h-12 w-12 items-center justify-center rounded-[16px] border"
             style={{ backgroundColor: FIELD_BG, borderColor: FIELD_BORDER }}
           >
-            <Image
-              source="sf:arrow.left"
-              style={{ width: 22, height: 22, tintColor: TEXT_MUTED }}
-            />
+            <Ionicons color={TEXT_MUTED} name="arrow-back" size={22} />
           </TouchableOpacity>
 
           <View className="flex-1 pt-8">
@@ -174,7 +179,7 @@ export function VerifyOtpScreen() {
                 variant="hero"
                 className="text-[32px] font-bold tracking-tight"
                 style={{ color: ACCENT }}>
-                Verify account with OTP
+                Verify Account With OTP
               </AppText>
               <AppText className="text-base leading-6" style={{ color: TEXT_MUTED }}>
                 We&apos;ve sent a 6-digit code to {maskWhatsappNumber(whatsappNumber)}
@@ -253,12 +258,14 @@ export function VerifyOtpScreen() {
                   disabled={isResendingOtp || secondsRemaining > 0}
                   onPress={async () => {
                     setIsResendingOtp(true);
+                    setOtpError(null);
                     setStatusMessage(null);
                     setStatusTone('signal');
 
                     try {
-                      await resendWhatsappOtp();
+                      const result = await resendWhatsappOtp();
                       setStatusTone('signal');
+                      setStatusMessage(result.response.message);
                     } catch (error: unknown) {
                       setStatusTone('danger');
                       if (error instanceof ApiError && error.payload) {
