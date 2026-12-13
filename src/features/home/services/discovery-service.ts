@@ -120,6 +120,10 @@ function buildDiscoveryCardsPayload({
     payload.filters = request.filters;
   }
 
+  if (request?.includeBelowMinimum) {
+    payload.includeBelowMinimum = true;
+  }
+
   payload.pagination = {
     limit: normalizeLimit(limit),
   };

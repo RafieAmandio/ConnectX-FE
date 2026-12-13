@@ -18,6 +18,7 @@ import type {
   UpdateProfileLocationResponse,
   UpdateStartupProfileRequest,
   UpdateStartupProfileResponse,
+  UserProfileResponse,
 } from '../types/profile.types';
 
 export const PROFILE_API = {
@@ -146,6 +147,11 @@ export async function fetchMyProfile() {
   console.log('fetch profile response:', JSON.stringify(response, null, 2));
 
   return response;
+}
+
+// Another person's profile (GET /profiles/{id}): the talent fields plus a startup summary.
+export async function fetchUserProfile(userId: string) {
+  return profileApiFetch<UserProfileResponse>(`/api/v1/profiles/${encodeURIComponent(userId)}`);
 }
 
 export async function fetchProfileOptions() {

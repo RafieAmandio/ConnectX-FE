@@ -300,10 +300,12 @@ function MatchRow({
   match,
   onOpenAnalysis,
   onOpenChat,
+  onOpenProfile,
 }: {
   match: MatchListItem;
   onOpenAnalysis: () => void;
   onOpenChat: () => void;
+  onOpenProfile?: () => void;
 }) {
   const t = useTranslation();
   const canChat = match.actions.canChat && Boolean(match.conversationId);
@@ -317,6 +319,11 @@ function MatchRow({
       className="rounded-[20px] border-[#414141] bg-[#2E2C2B] px-4 py-3.5"
       style={{ shadowColor: 'transparent' }}>
       <View className="flex-row items-center gap-3">
+        <Pressable
+          accessibilityRole="button"
+          className="min-w-0 flex-1 flex-row items-center gap-3 active:opacity-80"
+          disabled={!onOpenProfile}
+          onPress={onOpenProfile}>
         <MatchAvatar match={match} />
 
         <View className="flex-1 gap-0.5">
@@ -331,6 +338,7 @@ function MatchRow({
             <AppText className="text-[12px] font-semibold text-[#FFD33D]">{expiresLabel}</AppText>
           </View>
         </View>
+        </Pressable>
 
         <View className="ml-1 flex-row items-center gap-1">
           <Pressable
@@ -671,6 +679,9 @@ export function MatchesScreen() {
                   key={match.matchId}
                   match={match}
                   onOpenAnalysis={() => router.push(`/match-analysis/${match.matchId}` as never)}
+                  onOpenProfile={
+                    match.user.userId ? () => router.push(`/user/${match.user.userId}` as never) : undefined
+                  }
                   onOpenChat={() => {
                     if (!match.conversationId) {
                       console.log('[Connects] Chat tapped', {

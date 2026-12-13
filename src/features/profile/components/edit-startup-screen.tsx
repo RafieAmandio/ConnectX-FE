@@ -59,6 +59,7 @@ const STAGE_OPTIONS = [
 const COMMITMENT_OPTIONS = [
   { value: 'full_time', label: 'Full-time' },
   { value: 'part_time', label: 'Part-time' },
+  { value: 'flexible', label: 'Flexible' },
 ];
 
 const EQUITY_OPTIONS = [
@@ -898,8 +899,8 @@ export function EditStartupScreen() {
       twitter: getNullableText(formState.twitter),
       instagram: getNullableText(formState.instagram),
       pitch_deck: getNullableText(formState.pitch_deck),
-      commitment: formState.commitment === 'full_time' || formState.commitment === 'part_time'
-        ? formState.commitment
+      commitment: COMMITMENT_OPTIONS.some((option) => option.value === formState.commitment)
+        ? (formState.commitment as 'full_time' | 'part_time' | 'flexible')
         : null,
       equity: formState.equity === 'equity_only' || formState.equity === 'equity_and_salary'
         ? formState.equity

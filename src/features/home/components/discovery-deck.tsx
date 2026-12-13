@@ -1638,6 +1638,42 @@ const StartupCardContent = React.memo(function StartupCardContent({
   const targetUsers = card.description?.targetUsers?.trim();
   const startupInterests = card.interests ?? [];
   const workArrangement = card.workArrangement ?? [];
+  // Joining Startups is about the job: roles, offer and who they look for come first.
+  // Explore Startups is about the startup (backend sends no roles there).
+  const isJoining = isJoiningStartupCard(card);
+  const rolesBlock = (
+    <>
+        {card.openRoles?.length ? (
+          <View className="gap-3">
+            <SectionLabel icon="briefcase-outline" title={t('home.deck.openRoles')} />
+            <View className="flex-row flex-wrap gap-2">
+              {card.openRoles.map((role) => (
+                <StartupRoleChip key={role.id} title={role.title} />
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {/* What the startup offers, right under its open roles (Joining Startups). */}
+        {isJoining && card.premium?.fields?.compensation ? (
+          <CompensationPremiumField field={card.premium.fields.compensation} onUpgradePress={onPremiumUpgradePress} />
+        ) : null}
+
+        {card.lookingFor?.length ? (
+          <View
+            className="gap-2.5 rounded-[20px] border px-4 py-4"
+            style={{
+              backgroundColor: '#2A261B',
+              borderColor: 'rgba(255, 190, 61, 0.28)',
+            }}>
+            <SectionLabel icon="sparkles-outline" title={t('home.deck.lookingFor')} />
+            <AppText className="text-[16px] leading-6" numberOfLines={4}>
+              {card.lookingFor.join(' & ')}
+            </AppText>
+          </View>
+        ) : null}
+    </>
+  );
 
   return (
     <ScrollView
@@ -1747,6 +1783,8 @@ const StartupCardContent = React.memo(function StartupCardContent({
       <View className="gap-4 px-4 pb-4 pt-3">
         {intro ? <ExpandableText text={intro} /> : null}
 
+        {isJoining ? rolesBlock : null}
+
         {/* Website and socials first, right after the description (premium only). */}
         {card.premium?.fields?.links ? (
           <LinksPremiumField field={card.premium.fields.links} onUpgradePress={onPremiumUpgradePress} />
@@ -1803,35 +1841,7 @@ const StartupCardContent = React.memo(function StartupCardContent({
           </View>
         ) : null}
 
-        {card.openRoles?.length ? (
-          <View className="gap-3">
-            <SectionLabel icon="briefcase-outline" title={t('home.deck.openRoles')} />
-            <View className="flex-row flex-wrap gap-2">
-              {card.openRoles.map((role) => (
-                <StartupRoleChip key={role.id} title={role.title} />
-              ))}
-            </View>
-          </View>
-        ) : null}
-
-        {/* What the startup offers, right under its open roles (Joining Startups). */}
-        {isJoiningStartupCard(card) && card.premium?.fields?.compensation ? (
-          <CompensationPremiumField field={card.premium.fields.compensation} onUpgradePress={onPremiumUpgradePress} />
-        ) : null}
-
-        {card.lookingFor?.length ? (
-          <View
-            className="gap-2.5 rounded-[20px] border px-4 py-4"
-            style={{
-              backgroundColor: '#2A261B',
-              borderColor: 'rgba(255, 190, 61, 0.28)',
-            }}>
-            <SectionLabel icon="sparkles-outline" title={t('home.deck.lookingFor')} />
-            <AppText className="text-[16px] leading-6" numberOfLines={4}>
-              {card.lookingFor.join(' & ')}
-            </AppText>
-          </View>
-        ) : null}
+        {isJoining ? null : rolesBlock}
 
         {card.teamStage ? (
           <View className="gap-3">
@@ -1959,6 +1969,7 @@ function EmptyState({
   isLoadingMore,
   connectedCount,
   onClearFilters,
+  onShowMore,
   onStartOver,
   skippedCount,
 }: {
@@ -1966,6 +1977,7 @@ function EmptyState({
   isFilteredEmpty: boolean;
   isLoadingMore: boolean;
   onClearFilters: () => void;
+  onShowMore?: () => void;
   onStartOver: () => void;
   skippedCount: number;
 }) {
@@ -2018,6 +2030,18 @@ function EmptyState({
           <Ionicons color="#1A120B" name={isFilteredEmpty ? 'close-circle-outline' : 'refresh'} size={17} />
           <AppText className="text-[15px]" style={{ color: '#1A120B' }} variant="bodyStrong">
             {isFilteredEmpty ? t('home.deck.clearFilters') : t('home.deck.refreshResults')}
+          </AppText>
+        </Pressable>
+      ) : null}
+
+      {!isLoadingMore && onShowMore ? (
+        <Pressable
+          className="mt-3 h-12 flex-row items-center justify-center gap-2 rounded-[14px] border px-5"
+          onPress={onShowMore}
+          style={{ borderColor: '#FF9836' }}>
+          <Ionicons color="#FF9836" name="people-outline" size={17} />
+          <AppText className="text-[15px]" style={{ color: '#FF9836' }} variant="bodyStrong">
+            {t('home.deck.showMoreCandidates')}
           </AppText>
         </Pressable>
       ) : null}
@@ -2218,16 +2242,24 @@ export function DiscoveryDeck() {
     return searchQuery ? { ...filters, q: searchQuery } : filters;
   }, [deviceCoordinates, sanitizedAppliedFilters, searchQuery, shouldIncludeLocationAvailability]);
 
+  // "Show more candidates" on an empty deck: the backend then adds the cards below the minimum.
+  const [includeBelowMinimum, setIncludeBelowMinimum] = React.useState(false);
+  React.useEffect(() => {
+    setIncludeBelowMinimum(false);
+  }, [appliedMode, requestFilters]);
+
   const discoveryRequest = React.useMemo<Omit<DiscoveryCardsRequest, 'pagination'>>(() => {
     const hasRequestFilters = Object.keys(requestFilters).length > 0;
+    const belowMinimum = includeBelowMinimum ? { includeBelowMinimum: true } : {};
 
     if (!appliedMode) {
       if (!hasRequestFilters) {
-        return {};
+        return belowMinimum;
       }
 
       return {
         filters: requestFilters,
+        ...belowMinimum,
       };
     }
 
@@ -2239,8 +2271,9 @@ export function DiscoveryDeck() {
         goalId: GOAL_ID_BY_MODE[appliedMode],
         ...requestFilters,
       },
+      ...belowMinimum,
     };
-  }, [appliedMode, requestFilters]);
+  }, [appliedMode, includeBelowMinimum, requestFilters]);
 
   const discoveryQuery = useDiscoveryCards(
     discoveryRequest,
@@ -3246,6 +3279,7 @@ export function DiscoveryDeck() {
             isFilteredEmpty={Boolean(discoveryQuery.data?.pages.at(-1)?.data.filteredEmpty)}
             isLoadingMore={Boolean(discoveryQuery.hasNextPage && discoveryQuery.isFetchingNextPage)}
             onClearFilters={handleResetFilters}
+            onShowMore={includeBelowMinimum ? undefined : () => setIncludeBelowMinimum(true)}
             onStartOver={handleStartOver}
             skippedCount={skippedCount}
           />

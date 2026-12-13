@@ -560,6 +560,8 @@ export const en = {
   'safety.unblockConfirm.title': 'Unblock {name}?',
   'safety.unblockConfirm.confirm': 'Yes, Unblock',
   'common.ok': 'OK',
+  'common.back': 'Back',
+  'home.deck.showMoreCandidates': 'Show other candidates',
 } as const;
 
 export type TranslationKey = keyof typeof en;
@@ -1119,6 +1121,8 @@ export const id: Record<TranslationKey, string> = {
   'safety.unblockConfirm.title': 'Buka blokir {name}?',
   'safety.unblockConfirm.confirm': 'Ya, Buka Blokir',
   'common.ok': 'OK',
+  'common.back': 'Kembali',
+  'home.deck.showMoreCandidates': 'Tampilkan kandidat lain',
 };
 
 export const translations = {

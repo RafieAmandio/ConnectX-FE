@@ -255,6 +255,8 @@ export type DiscoverySearchPagination = {
 export type DiscoveryCardsRequest = {
   context?: DiscoverySearchContext;
   filters?: DiscoverySearchFilters;
+  // Also serve the cards below the viewer's minimum match %, after the rest ("show more candidates").
+  includeBelowMinimum?: boolean;
   pagination?: DiscoverySearchPagination;
 };
 

@@ -18,7 +18,7 @@ import { useTranslation } from '@shared/localization';
 import { requireLinkedInRecovery } from '@shared/services/linkedin-recovery-store';
 
 import { useProfileCompleteness } from '../hooks/use-onboarding-answers';
-import { useMyProfile } from '../hooks/use-profile';
+import { useMyProfile, useUserProfile } from '../hooks/use-profile';
 import type {
   MyProfileData,
   MyProfileResponse,
@@ -29,6 +29,7 @@ import type {
   ProfileNamedItem,
   ProfileStats,
   ProfileTalentData,
+  UserProfileData,
 } from '../types/profile.types';
 import { ProfileCompletenessCard } from './profile-completeness-card';
 import { ProfileSkeleton } from './profile-skeleton';
@@ -320,7 +321,7 @@ function ProfileHero({
   onEdit,
   profile,
 }: {
-  onEdit: () => void;
+  onEdit?: () => void;
   profile: ProfileTalentData;
 }) {
   const t = useTranslation();
@@ -376,6 +377,7 @@ function ProfileHero({
               </AppText>
             </View>
 
+{onEdit ? (
             <Pressable
               className="min-h-10 flex-row items-center justify-center gap-1.5 rounded-full border px-3 active:opacity-80"
               onPress={onEdit}
@@ -386,6 +388,7 @@ function ProfileHero({
                 {t('profile.edit')}
               </AppText>
             </Pressable>
+            ) : null}
           </View>
 
           <View className="flex-row flex-wrap items-center gap-2">
@@ -962,6 +965,143 @@ export function ProfileScreen() {
 
             <BottomSignOut onPress={() => signOut()} />
           </ScrollView>
+      </View>
+    </>
+  );
+}
+
+// Another person's profile, opened from Matches. Read only: no edit, completeness or settings.
+function UserStartupCard({ startup }: { startup: NonNullable<UserProfileData['startup']> }) {
+  const t = useTranslation();
+
+  return (
+    <SectionCard>
+      <SectionHeader eyebrow={t('profile.startup')} icon="rocket-outline" title={startup.name} />
+      {startup.tagline ? (
+        <AppText className="text-[15px] leading-6" tone="muted">
+          {startup.tagline}
+        </AppText>
+      ) : null}
+      {startup.stage?.label ? <NamedItemList items={[{ id: startup.stage.value, name: startup.stage.label }]} tone="warning" /> : null}
+      {startup.industries?.length ? <NamedItemList items={startup.industries} /> : null}
+      {startup.links?.map((link) => (
+        <Pressable
+          className="flex-row items-center gap-3 rounded-[16px] border px-3 py-3 active:opacity-80"
+          key={link.url}
+          onPress={() => void Linking.openURL(link.url).catch(() => undefined)}
+          style={{ backgroundColor: SURFACE_MUTED, borderColor: BORDER_COLOR }}>
+          <AppText className="min-w-0 flex-1 text-[14px]" numberOfLines={1} variant="bodyStrong">
+            {link.label}
+          </AppText>
+          <Ionicons color="rgba(255,255,255,0.45)" name="open-outline" size={15} />
+        </Pressable>
+      ))}
+    </SectionCard>
+  );
+}
+
+export function UserProfileScreen({ userId }: { userId: string }) {
+  const router = useRouter();
+  const t = useTranslation();
+  const { width } = useWindowDimensions();
+  const query = useUserProfile(userId);
+  const profile = query.data?.data;
+  const shouldStackPanels = width < 390;
+  const backButton = (
+    <Pressable
+      accessibilityLabel={t('common.back')}
+      className="h-10 w-10 items-center justify-center rounded-full border active:opacity-80"
+      hitSlop={10}
+      onPress={() => router.back()}
+      style={{ backgroundColor: SURFACE_RAISED, borderColor: BORDER_COLOR }}>
+      <Ionicons color={ACCENT} name="close" size={20} />
+    </Pressable>
+  );
+  const refreshControl = (
+    <RefreshControl onRefresh={query.refetch} refreshing={query.isRefetching} tintColor={ACCENT} />
+  );
+
+  if (!profile?.name) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false, title: '' }} />
+        <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+          <AppTopBar rightAccessory={backButton} />
+          {query.isError ? (
+            <ScrollView contentContainerClassName="px-3.5 pt-3" refreshControl={refreshControl}>
+              <AppCard className="gap-4">
+                <AppText variant="subtitle">{t('profile.loadErrorTitle')}</AppText>
+                <AppButton label={t('profile.tryAgain')} onPress={() => void query.refetch()} variant="secondary" />
+              </AppCard>
+            </ScrollView>
+          ) : (
+            <ProfileSkeleton refreshControl={refreshControl} shouldStackPanels={shouldStackPanels} />
+          )}
+        </View>
+      </>
+    );
+  }
+
+  const sections = profile.sections ?? {};
+  const experienceItems = sections.experience?.items ?? [];
+  const educationItems = sections.education?.items ?? [];
+
+  return (
+    <>
+      <Stack.Screen options={{ headerShown: false, title: '' }} />
+      <View className="flex-1" style={{ backgroundColor: '#262626' }}>
+        <AppTopBar rightAccessory={backButton} />
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="gap-5 px-3.5 pt-3 pb-20"
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={refreshControl}>
+          <ProfileHero profile={{ ...profile, badges: profile.badges ?? [], sections }} />
+
+          {profile.startup?.name ? <UserStartupCard startup={profile.startup} /> : null}
+
+          {sections.about?.value ? (
+            <SectionCard>
+              <SectionHeader
+                eyebrow={t('profile.about')}
+                icon="bulb-outline"
+                title={sections.about.title}
+              />
+              <AppText className="text-[15px] leading-7" selectable tone="muted">
+                {sections.about.value}
+              </AppText>
+            </SectionCard>
+          ) : null}
+
+          {sections.skills?.items?.length ? (
+            <SectionCard>
+              <SectionHeader eyebrow={t('profile.expertise')} icon="construct-outline" title={sections.skills.title} />
+              <NamedItemList items={sections.skills.items} tone="warning" />
+            </SectionCard>
+          ) : null}
+
+          {sections.interests?.items?.length ? (
+            <SectionCard>
+              <SectionHeader eyebrow={t('profile.focus')} icon="compass-outline" title={sections.interests.title} />
+              <NamedItemList items={sections.interests.items} />
+            </SectionCard>
+          ) : null}
+
+          {sections.personalityAndHobbies?.items?.length ? (
+            <SectionCard>
+              <SectionHeader
+                eyebrow={t('profile.personality')}
+                icon="flash-outline"
+                title={sections.personalityAndHobbies.title}
+              />
+              <NamedItemList items={sections.personalityAndHobbies.items} />
+            </SectionCard>
+          ) : null}
+
+          {experienceItems.length || educationItems.length ? (
+            <ExperienceEducationTabs education={educationItems} experience={experienceItems} />
+          ) : null}
+        </ScrollView>
       </View>
     </>
   );
