@@ -562,6 +562,9 @@ export const en = {
   'common.ok': 'OK',
   'common.back': 'Back',
   'home.deck.showMoreCandidates': 'Show other candidates',
+  'matches.analysis.lockedTitle': 'Full breakdown is Pro',
+  'matches.analysis.lockedBody': 'See skills, vision, commitment and risks for this match.',
+  'matches.analysis.unlock': 'Upgrade to Pro',
 } as const;
 
 export type TranslationKey = keyof typeof en;
@@ -1123,6 +1126,9 @@ export const id: Record<TranslationKey, string> = {
   'common.ok': 'OK',
   'common.back': 'Kembali',
   'home.deck.showMoreCandidates': 'Tampilkan kandidat lain',
+  'matches.analysis.lockedTitle': 'Analisis lengkap khusus Pro',
+  'matches.analysis.lockedBody': 'Lihat skill, visi, komitmen, dan risiko untuk koneksi ini.',
+  'matches.analysis.unlock': 'Upgrade ke Pro',
 };
 
 export const translations = {

@@ -9,7 +9,9 @@ import { DiscoveryOnboardingRequiredSheet } from '@features/home/components/disc
 import { useDiscoveryOnboardingRequiredHandler } from '@features/home/hooks/use-discovery-onboarding-required-handler';
 import { isDiscoveryOnboardingRequiredError } from '@features/home/services/discovery-contract';
 import { ProfileCompletenessCard, UserSafetyButton, useProfileCompleteness } from '@features/profile';
+import { REVENUECAT_OFFERING_IDS, useRevenueCat } from '@features/revenuecat';
 import { AppButton, AppCard, AppPill, AppText } from '@shared/components';
+import { useTranslation } from '@shared/localization';
 
 import { useMatchAnalysis } from '../hooks/use-matches';
 
@@ -194,6 +196,18 @@ export function MatchAnalysisScreen({ matchId }: { matchId: string }) {
     useDiscoveryOnboardingRequiredHandler();
   const isOnboardingRequired = isDiscoveryOnboardingRequiredError(analysisQuery.error);
   const response = analysisQuery.data?.data ? analysisQuery.data : null;
+  const t = useTranslation();
+  const { presentPaywallForOffering, supported: paywallSupported } = useRevenueCat();
+  const handleUnlock = React.useCallback(async () => {
+    if (!paywallSupported) {
+      return;
+    }
+    try {
+      await presentPaywallForOffering(REVENUECAT_OFFERING_IDS.connectXPro);
+    } finally {
+      void analysisQuery.refetch();
+    }
+  }, [analysisQuery, paywallSupported, presentPaywallForOffering]);
 
   React.useEffect(() => {
     if (analysisQuery.isError) {
@@ -364,6 +378,28 @@ export function MatchAnalysisScreen({ matchId }: { matchId: string }) {
               </AppText>
             </View>
           </View>
+
+          {response.data.analysisLocked ? (
+            <AppCard
+              className="items-center gap-2 rounded-[18px] border p-4"
+              style={{ backgroundColor: PANEL_BACKGROUND, borderColor: PANEL_BORDER, shadowColor: 'transparent' }}>
+              <Ionicons color="#FF9836" name="lock-closed-outline" size={22} />
+              <AppText className="text-center text-[16px] text-[#F1F1F1]" variant="title">
+                {t('matches.analysis.lockedTitle')}
+              </AppText>
+              <AppText className="text-center text-[13px] text-[#A7A29E]">
+                {t('matches.analysis.lockedBody')}
+              </AppText>
+              {paywallSupported ? (
+                <AppButton
+                  className="mt-1 self-stretch"
+                  label={t('matches.analysis.unlock')}
+                  onPress={() => void handleUnlock()}
+                  size="md"
+                />
+              ) : null}
+            </AppCard>
+          ) : null}
 
           {analysis.skillComplementarity ? (
             <AnalysisCard icon="construct-outline" palette={palette} title={analysis.skillComplementarity.title}>
