@@ -26,7 +26,7 @@ export function PushTokenSync() {
 
     savedRef.current = key;
     apiFetch('/api/v1/profile/fcm-token', {
-      body: JSON.stringify({ fcm_token: fcmToken }),
+      body: { fcm_token: fcmToken } as unknown as BodyInit,
       method: 'PUT',
     }).catch((error) => {
       savedRef.current = null;
