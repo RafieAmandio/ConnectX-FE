@@ -83,6 +83,8 @@ export type MatchAnalysisResponse = {
     status: MatchStatus;
     generatedAt: string;
     user: MatchUserSummary;
+    // Free viewers get the score only; the breakdown is ConnectX Pro.
+    analysisLocked?: boolean;
     analysis: {
       compatibilityScore: number;
       label: string;
